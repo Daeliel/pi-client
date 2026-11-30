@@ -2,6 +2,7 @@
  * Print what a small model receives each call with every pi-client extension loaded:
  * system-prompt sections with sizes, and the active tool list. Run: npm run measure:prompt -- "your prompt"
  */
+import guard from "../extensions/guard/index";
 import antiLoop from "../extensions/anti-loop/index";
 import verify from "../extensions/verify/index";
 import scenarios from "../extensions/scenarios/index";
@@ -25,7 +26,7 @@ import { createHarness, reply, seenBy, writeProjectConfig } from "./harness";
 
 const h = await createHarness({
   // Every extension in package.json's "pi.extensions", in that order (a test keeps the two in step).
-  extensions: [antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, liveModels, compaction, contextBudget],
+  extensions: [guard, antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, liveModels, compaction, contextBudget],
   ui: {},
   files: { "package.json": JSON.stringify({ scripts: { dev: "vite" } }), "index.html": "<html></html>" },
 });

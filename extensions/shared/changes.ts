@@ -223,8 +223,13 @@ export class ChangeWindow {
    */
   changed(): string[] {
     if (!this.base || !this.cwd) return [];
-    if (shellRuns().count === this.runsAtBase) return [];
     const now = freshState(this.cwd);
+    if (shellRuns().count === this.runsAtBase) {
+      // No command from the model: whatever changed so far is someone else's (or already
+      // reported by an edit tool). Start from here, so a later command does not claim it.
+      if (now) this.base = now;
+      return [];
+    }
     if (!now) return [];
     const root = path.resolve(this.cwd);
     const out: string[] = [];

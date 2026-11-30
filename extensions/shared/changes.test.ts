@@ -79,10 +79,12 @@ for (const withGit of [true, false]) {
         w.restart(dir);
         touchLater(path.join(dir, "src", "a.js"), "export const a = 9;\n");
         assert.deepEqual(w.changed(), []);
-        noteShellRun(`call-${withGit}`);
-        assert.deepEqual(w.changed(), ["src/a.js"], "after a command it does");
+        noteShellRun(`call-a-${withGit}`);
+        assert.deepEqual(w.changed(), [], "a later command does not claim what changed before it");
+        touchLater(path.join(dir, "src", "a.js"), "export const a = 10;\n");
+        assert.deepEqual(w.changed(), ["src/a.js"], "what changes after the command does count");
         w.restart(dir);
-        noteShellRun(`call-${withGit}`);
+        noteShellRun(`call-a-${withGit}`);
         touchLater(path.join(dir, "src", "b.js"), "export const b = 9;\n");
         assert.deepEqual(w.changed(), [], "the same call seen by another extension is not a new command");
       } finally {

@@ -1,0 +1,8 @@
+{
+  "_comment": "Copy to ~/.pi/guard.config.json (only that file counts; a project cannot switch its own guard off). The guard asks before the things a model must not do on its own; with nobody there (autopilot, no UI) it blocks. /guard shows its state, /guard off|on for one session.",
+  "enabled": true,
+  "commands": true,
+  "secrets": true,
+  "outsideEdits": true,
+  "web": true
+}

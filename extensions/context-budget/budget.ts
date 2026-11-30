@@ -8,7 +8,8 @@
  *    sent as its start and end, with the full text saved to a file the model can read.
  * 2. Working set: when the request passes HIGH of the window, the oldest tool outputs are
  *    replaced by a one-line stub (what ran, how much output, ok or failed, where the full text
- *    is) until it is back under LOW. The newest KEEP_FULL outputs are never stubbed, nor is
+ *    is) until it is back under LOW. Successful outputs go first, oldest first; failed ones
+ *    (errors, failing tests) are kept longest. The newest KEEP_FULL outputs are never stubbed, nor is
  *    anything the user or the model wrote. A stubbed output stays stubbed, so the start of the
  *    request does not change from one request to the next (prompt caches keep working).
  *
@@ -121,6 +122,9 @@ export function applyBudget(input: BudgetInput): BudgetResult {
   }
   const resultIds = input.messages.filter((m) => m.role === "toolResult" && m.toolCallId).map((m) => m.toolCallId!);
   const keep = new Set(resultIds.slice(-KEEP_FULL));
+  // Failed outputs (an error, a failing test) are what the model is working on: shortened last.
+  const failed = new Set(input.messages.filter((m) => m.role === "toolResult" && m.toolCallId && m.isError).map((m) => m.toolCallId!));
+  const stubOrder = [...resultIds.filter((id) => !failed.has(id)), ...resultIds.filter((id) => failed.has(id))];
 
   const stubOf = (m: Msg): Msg => {
     const text = textOf(m.content);
@@ -159,7 +163,7 @@ export function applyBudget(input: BudgetInput): BudgetResult {
   let tokens = size(out);
 
   if (budget.rolling && tokens > budget.high) {
-    for (const id of resultIds) {
+    for (const id of stubOrder) {
       if (tokens <= budget.low) break;
       if (keep.has(id) || stubbed.has(id)) continue;
       stubbed.add(id);

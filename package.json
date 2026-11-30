@@ -22,6 +22,7 @@
   "type": "module",
   "pi": {
     "extensions": [
+      "./extensions/guard",
       "./extensions/anti-loop",
       "./extensions/verify",
       "./extensions/scenarios",

@@ -41,6 +41,20 @@ describe("context budget", () => {
     assert.equal(messages.length, r.messages.length, "nothing is dropped, only shortened");
   });
 
+  it("failed outputs (errors, failing tests) are shortened only after every successful one", () => {
+    const budget = budgetFor(32_768);
+    const messages = run(14, 1200);
+    const stubbed = new Set<string>();
+    applyBudget({ messages, budget, base: 7600, stubbed, estimate, saveFull });
+    const ids = messages.filter((m) => m.role === "toolResult").slice(0, -KEEP_FULL);
+    const okIds = ids.filter((m) => !m.isError).map((m) => m.toolCallId!);
+    const failedIds = ids.filter((m) => m.isError).map((m) => m.toolCallId!);
+    assert.ok(stubbed.size > 0, "this run is over budget");
+    assert.ok(failedIds.some((id) => !stubbed.has(id)), "some failed output is still whole");
+    if (failedIds.some((id) => stubbed.has(id))) assert.ok(okIds.every((id) => stubbed.has(id)), "no failed output is shortened while a successful one is whole");
+    else assert.ok(okIds.some((id) => stubbed.has(id)));
+  });
+
   it("stubs stay stubbed, so the start of the request does not change between requests", () => {
     const budget = budgetFor(32_768);
     const stubbed = new Set<string>();

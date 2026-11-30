@@ -7,6 +7,7 @@ import { DEFAULT_CONFIG as antiLoop } from "../anti-loop/config";
 import { DEFAULT_CONFIG as autopilot } from "../autopilot/config";
 import { DEFAULT_CONFIG as browser } from "../browser-console/config";
 import { DEFAULT_CONFIG as expand } from "../expand/config";
+import { DEFAULT_CONFIG as guard } from "../guard/config";
 import { DEFAULT_CONFIG as plan } from "../plan/config";
 import { DEFAULT_CONFIG as polish } from "../polish/config";
 import { DEFAULT_CONFIG as release } from "../release/config";
@@ -31,6 +32,7 @@ describe("example configs", () => {
     autopilot: { defaults: autopilot },
     "browser-console": { defaults: browser, optional: ["launchUrl", "browserExecutable", "debugUserDataDir"] },
     expand: { defaults: expand },
+    guard: { defaults: guard },
     plan: { defaults: plan },
     polish: { defaults: polish },
     release: { defaults: release, optional: ["signing", "flutterCommand"] },
