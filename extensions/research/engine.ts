@@ -1,5 +1,8 @@
 import type { ResearchConfig } from "./config";
 import { resolveApiKey } from "./config";
+import { blockedUrlReason } from "./address";
+
+export { blockedUrlReason };
 
 export interface SearchResult {
   title: string;
@@ -34,10 +37,57 @@ export function htmlToText(html: string, maxChars: number): string {
     .replace(/&(#?\w+);/g, (m, name: string) => ENTITIES[name.toLowerCase()] ?? m)
     .split("\n")
     .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    // Empty list items and headings (icons, script-filled slots) are noise.
+    .map((line) => (/^(-|#+)$/.test(line) ? "" : line))
     .filter((line, i, lines) => line.length > 0 || (i > 0 && lines[i - 1]!.length > 0))
     .join("\n")
     .trim();
   return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+}
+
+/**
+ * JSON for a model to read: lists of plain values on one line, and long ones cut to their
+ * first few — an API's 300 version ids would otherwise fill the whole page budget.
+ */
+export function compactJson(value: unknown, indent = ""): string {
+  const inner = `${indent} `;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    if (value.every((v) => v === null || typeof v !== "object")) {
+      const shown = value.length > 20 ? value.slice(0, 10) : value;
+      const more = value.length > shown.length ? `, … ${value.length - shown.length} more` : "";
+      return `[${shown.map((v) => JSON.stringify(v)).join(", ")}${more}]`;
+    }
+    return `[\n${value.map((v) => inner + compactJson(v, inner)).join(",\n")}\n${indent}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return "{}";
+    return `{\n${entries.map(([k, v]) => `${inner}${JSON.stringify(k)}: ${compactJson(v, inner)}`).join(",\n")}\n${indent}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Most bytes read from one page: enough for any document, not for a multi-gigabyte download. */
+export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+
+/** The response body as text, read up to `maxBytes` and no further. */
+export async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
+  if (!response.body) return Buffer.from(await response.arrayBuffer()).subarray(0, maxBytes);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
 /** Tool abort (Esc) AND a timeout — `signal ?? timeout` dropped the timeout whenever a signal existed. */
@@ -52,6 +102,8 @@ export async function fetchPageContent(
   signal?: AbortSignal,
   maxChars: number = config.maxPageChars,
 ): Promise<string> {
+  const blocked = blockedUrlReason(url, config.browseAllowPrivateHosts);
+  if (blocked) return `(Not fetched: ${blocked})`;
   const response = await fetch(url, {
     headers: {
       "User-Agent": "Mozilla/5.0 (compatible; pi-client-research/1.0)",
@@ -60,16 +112,30 @@ export async function fetchPageContent(
     signal: withTimeout(signal, config.fetchTimeoutMs),
   });
 
+  // A redirect may lead somewhere the first address did not: check where it ended up.
+  const landed = response.url && response.url !== url ? blockedUrlReason(response.url, config.browseAllowPrivateHosts) : null;
+  if (landed) return `(Not fetched: redirected — ${landed})`;
+
   if (!response.ok) {
     return `(HTTP ${response.status} ${response.statusText})`;
   }
 
   const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("html") && !contentType.includes("text")) {
+  // JSON and XML are text too: an API answer (crates.io, npm, GitHub) is often the best source.
+  if (!/html|text|json|xml/.test(contentType)) {
     return `(Non-HTML content-type: ${contentType})`;
   }
 
-  const body = await response.text();
+  const body = (await readBodyCapped(response, MAX_PAGE_BYTES)).toString("utf8");
+  if (contentType.includes("json")) {
+    let pretty = body;
+    try {
+      pretty = compactJson(JSON.parse(body));
+    } catch {
+      /* not valid JSON: send as it came */
+    }
+    return pretty.length > maxChars ? `${pretty.slice(0, maxChars)}…` : pretty;
+  }
   const text = contentType.includes("html") ? htmlToText(body, maxChars) : body.slice(0, maxChars);
   return text.length > 0 ? text : "(Could not extract readable text)";
 }

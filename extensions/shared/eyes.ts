@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { listVisionModels, loadVisionRelayConfig, pickRelayModel, sessionSeesImages } from "./vision-relay";
+import { autoRelayCandidates, loadVisionRelayConfig, pickRelayModel, sessionSeesImages } from "./vision-relay";
 
 /**
  * Can anything here see images? The session model itself, a vision relay that answers (it
@@ -31,9 +31,16 @@ function knownWithoutNetwork(ctx: ExtensionContext): EyesVerdict | null {
   if (sessionSeesImages(ctx)) return { blind: false, reason: "" };
   const config = loadVisionRelayConfig(ctx.cwd);
   if (!config.enabled) return { blind: true, reason: "the vision relay is off" };
-  const session = `${ctx.model.provider}/${ctx.model.id}`;
-  if (!config.relayModel.trim() && !listVisionModels(ctx).some((m) => m !== session)) {
-    return { blind: true, reason: "no model that can see images is set up" };
+  if (!config.relayModel.trim()) {
+    const auto = autoRelayCandidates(ctx, config);
+    if (auto.specs.length === 0) {
+      return {
+        blind: true,
+        reason: auto.cloudOnly.length
+          ? "the only models that can see images are on cloud hosts, which are not used unless you choose one (/vision)"
+          : "no model that can see images is set up",
+      };
+    }
   }
   return null;
 }

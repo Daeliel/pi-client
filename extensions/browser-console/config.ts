@@ -10,7 +10,11 @@ export interface BrowserConsoleConfig {
   cdpPort: number;
   /** Try to connect when a pi session starts. */
   autoConnect: boolean;
-  /** Substrings to match tab URL when picking a page (case-insensitive). Empty = first page tab. */
+  /**
+   * Substrings to match tab URL when picking a page (case-insensitive). The default is local
+   * addresses: a tab that matches none is never reloaded or judged — it is not the app.
+   * Empty = any tab (the first one).
+   */
   urlMatch: string[];
   /** After web file edits, pull console errors into the tool result. */
   checkOnEdit: boolean;
@@ -52,7 +56,7 @@ export const DEFAULT_CONFIG: BrowserConsoleConfig = {
   cdpHost: "127.0.0.1",
   cdpPort: 9222,
   autoConnect: true,
-  urlMatch: [],
+  urlMatch: ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"],
   checkOnEdit: true,
   autoReloadOnEdit: true,
   reloadWaitMs: 2000,

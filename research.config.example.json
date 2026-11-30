@@ -7,5 +7,13 @@
   "maxPageChars": 8000,
   "includeContentDefault": true,
   "fetchTimeoutMs": 15000,
-  "defaultCountry": "US"
+  "defaultCountry": "US",
+  "browse": true,
+  "browseMaxChars": 8000,
+  "browseTimeoutMs": 20000,
+  "browseStepsPerPrompt": 12,
+  "browseIdleCloseMs": 300000,
+  "checks": "ask",
+  "_comment_logins": "checks: ask | skip. logins and browseAllowPrivateHosts count only in ~/.pi/research.config.json (use /research logins on).",
+  "browseDeepSteps": 60
 }

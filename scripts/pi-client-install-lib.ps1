@@ -82,7 +82,8 @@ function Get-PiPackageSource {
 function Test-PiClientPackageSource {
     param([string]$Source)
     if (-not $Source) { return $false }
-    if ($Source -match 'pi-client') { return $true }
+    # The package itself (a URL or path ending in pi-client), not any source that merely contains the words.
+    if ($Source -match '(^|[\\/:])pi-client(\.git)?[\\/]?$') { return $true }
     # Also recognize this clone's own sources (works even if the repo was renamed).
     foreach ($known in (Get-PiClientInstallSources)) {
         if ($Source -eq $known) { return $true }
@@ -501,7 +502,7 @@ function Invoke-PlaywrightCli {
 function Confirm-PlaywrightOnClient {
     $cli = Resolve-PlaywrightCli
     if (-not $cli) {
-        Write-Host "Warning: Playwright not found — web acceptance scenarios will be skipped." -ForegroundColor Yellow
+        Write-Host "Warning: Playwright not found - web acceptance scenarios will be skipped." -ForegroundColor Yellow
         Write-Host "  Re-run install-on-client.bat or: npm install -g @playwright/test" -ForegroundColor Gray
         return $false
     }
@@ -512,7 +513,7 @@ function Confirm-PlaywrightOnClient {
     $exitCode = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
     if ($exitCode -ne 0) {
-        Write-Host "Warning: Playwright CLI failed — web acceptance scenarios will be skipped." -ForegroundColor Yellow
+        Write-Host "Warning: Playwright CLI failed - web acceptance scenarios will be skipped." -ForegroundColor Yellow
         return $false
     }
 

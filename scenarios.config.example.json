@@ -16,6 +16,8 @@
   "visionOnPass": true,
   "autoDiscoverScenarios": true,
   "failOnWeakSpec": true,
+  "_installPlaywright": "Web specs import @playwright/test. ask (default): ask before adding it to the project's package.json, and remember a no. always: install without asking. never: leave it to you.",
+  "installPlaywright": "ask",
   "housekeeping": {
     "enabled": true,
     "maxSpecsBeforeAudit": 10,
@@ -44,7 +46,7 @@
   },
   "api": {
     "enabled": true,
-    "command": "{py} -m pytest {files} -q",
+    "command": "{py} -m pytest {files} -q --import-mode=importlib",
     "probe": "{py} -m pytest --version"
   },
   "script": {

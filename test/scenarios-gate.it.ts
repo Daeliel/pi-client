@@ -38,6 +38,45 @@ describe("scenarios gate", () => {
     }
   });
 
+  it("a file outside the project (Pi's own settings) is not a change to prove", async () => {
+    const h = await createHarness({ extensions: [scenariosExt] });
+    try {
+      writeProjectConfig(h.cwd, "scenarios.config.json", NODE_SCENARIOS_CONFIG);
+      const outside = path.join(h.home, ".pi", "research.config.json");
+      h.faux.setResponses([call("write", { path: outside, content: '{ "apiKey": "x" }' }), reply("done"), reply("unused")]);
+      await h.session.prompt("add my Brave key to pi's config");
+      assert.equal(h.userMessages().length, 1, `no gate follow-up expected: ${h.userMessages().join(" | ")}`);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a code change made through the shell reaches the gate like one made with an edit tool", async () => {
+    const h = await createHarness({ extensions: [scenariosExt], files: { "a.app": "broken" } });
+    try {
+      writeProjectConfig(h.cwd, "scenarios.config.json", { ...NODE_SCENARIOS_CONFIG, maxFixAttempts: 1 });
+      h.faux.setResponses([call("bash", { command: "echo still-broken > a.app" }), reply("done"), reply("ok"), reply("unused")]);
+      await h.session.prompt("fix a.app");
+      await h.settle();
+      assert.equal(startsWith(h.userMessages(), "You changed code but no acceptance scenarios are defined"), 1);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a turn that changes nothing does not wake the gate", async () => {
+    const h = await createHarness({ extensions: [scenariosExt], files: { "a.app": "broken" } });
+    try {
+      writeProjectConfig(h.cwd, "scenarios.config.json", NODE_SCENARIOS_CONFIG);
+      h.faux.setResponses([call("bash", { command: "node -e \"process.exit(0)\"" }), reply("looked"), reply("unused")]);
+      await h.session.prompt("what does a.app do?");
+      await h.settle();
+      assert.equal(h.userMessages().length, 1, "no gate follow-up expected");
+    } finally {
+      h.dispose();
+    }
+  });
+
   it("asks for scenarios after a code edit, then passes once they are defined and green", async () => {
     const h = await createHarness({ extensions: [scenariosExt] });
     try {
@@ -145,10 +184,12 @@ describe("scenarios gate", () => {
   describe("levels", () => {
     // Three specs on disk, run by node: one for the code the model edits, a smoke spec,
     // and a failing spec for an area this change does not touch.
+    // (They assert something: a spec file with no assertion at all is blocked as weak proof.)
+    const passing = "const expect = (v) => v;\nexpect(1);\nprocess.exit(0);\n";
     const specs = {
-      ".pi/scenarios/energy-charge.spec.ts": "process.exit(0);\n",
-      ".pi/scenarios/smoke-loop.spec.ts": "process.exit(0);\n",
-      ".pi/scenarios/travel-stage.spec.ts": "process.exit(1);\n",
+      ".pi/scenarios/energy-charge.spec.ts": passing,
+      ".pi/scenarios/smoke-loop.spec.ts": passing,
+      ".pi/scenarios/travel-stage.spec.ts": "const expect = (v) => v;\nexpect(1);\nprocess.exit(1);\n",
     };
     const levelConfig = (level?: "standard") => ({
       ...NODE_SCENARIOS_CONFIG,
@@ -381,6 +422,25 @@ describe("scenarios gate", () => {
         const users = h.userMessages();
         assert.equal(startsWith(users, "Result bar is **product**, and no @journey spec exists"), 1, users.join("\n---\n"));
         assert.equal(h.faux.getPendingResponseCount(), 1, "quiet once a journey exists");
+      } finally {
+        h.dispose();
+      }
+    });
+
+    it("product: a journey in a script spec (pytest) counts", async () => {
+      const PY_JOURNEY = `def test_save_note_journey(page):\n    page.keyboard.type("hello")\n`;
+      const h = await createHarness({ extensions: [scenariosExt], files: { ".pi/scenarios/save-note-journey.spec.py": PY_JOURNEY } });
+      try {
+        writeProjectConfig(h.cwd, "scenarios.config.json", { ...NODE_SCENARIOS_CONFIG, web: { enabled: false }, bar: "product" });
+        h.faux.setResponses([
+          call("define_scenarios", { scenarios: [scenario] }),
+          call("write", { path: scenario.testFile, content: APP_SCENARIO_SCRIPT }),
+          call("write", { path: "a.app", content: "fixed" }),
+          reply("done"),
+          reply("unused"),
+        ]);
+        await h.session.prompt("make a.app");
+        assert.equal(startsWith(h.userMessages(), "Result bar is **product**"), 0, h.userMessages().join("\n---\n"));
       } finally {
         h.dispose();
       }

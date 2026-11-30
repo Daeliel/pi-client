@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to .pi/plan.config.json in a project (or ~/.pi/plan.config.json globally). blueprintPath is the plan (BLUEPRINT.md); its points, sources, checks and autopilot's run.json live in the same folder. rereadAboveWords: text sources longer than this together get a second, fresh read.",
+  "enabled": true,
+  "blueprintPath": ".pi/blueprint/BLUEPRINT.md",
+  "refsDir": ".pi/blueprint/refs",
+  "rereadAboveWords": 1500
+}

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { VerifyConfig, LanguageConfig } from "./config";
-import { runCommand } from "../shared/run-command";
+import { runCommand, shellQuote } from "../shared/run-command";
 import { localPython } from "../shared/python";
 import type { BeforeWorld } from "./before";
 import { describeFailure, parseFailures } from "./failures";
@@ -72,7 +72,7 @@ export async function loadDependent(
   cwd: string,
   timeoutMs: number,
   signal?: AbortSignal,
-  rerun = (targets: string[]) => `npx playwright test ${targets.map((t) => `"${t}"`).join(" ")} --workers=1 --reporter=line`,
+  rerun = (targets: string[]) => `npx playwright test ${targets.map((t) => shellQuote(t)).join(" ")} --workers=1 --reporter=line`,
 ): Promise<string | null> {
   const targets = playwrightFailures(out);
   if (targets.length === 0 || targets.length > 20) return null;
@@ -359,7 +359,7 @@ function filesForLang(files: string[], lang: string, extMap: Record<string, stri
 
 /** Render a file list for the {files} placeholder; falls back to "." (whole project). */
 function filesArg(files: string[]): string {
-  return files.length ? files.map((f) => `"${f}"`).join(" ") : ".";
+  return files.length ? files.map((f) => shellQuote(f)).join(" ") : ".";
 }
 
 interface PreparedCommand {
@@ -384,7 +384,8 @@ async function prepare(
   const raw = rawCommand(cfg, kind);
   if (!raw) return null;
 
-  const withFiles = (command: string) => command.replace(/\{files\}/g, filesArg(files));
+  // A function replacer: a `$` in a file name must not be read as a replacement pattern.
+  const withFiles = (command: string) => command.replace(/\{files\}/g, () => filesArg(files));
 
   if (language === "python") {
     let py = await pythonCmd(cwd);
@@ -470,7 +471,14 @@ async function runCheck(
   rerunFlakes = false,
   before?: BeforeWorld | null,
 ): Promise<CheckResult | null> {
-  const prepared = await prepare(language, kind, cfg, cwd, files);
+  // A file the change deleted is part of the change (its tests still run), but it cannot be
+  // handed to a command that takes file names.
+  const takesFiles = rawCommand(cfg, kind)?.includes("{files}") ?? false;
+  const present = takesFiles ? files.filter((f) => fs.existsSync(path.resolve(cwd, f))) : files;
+  if (takesFiles && files.length > 0 && present.length === 0) {
+    return { language, kind, label: `${language} ${kind}`, status: "skip", output: "", reason: "not applicable: the changed files were deleted" };
+  }
+  const prepared = await prepare(language, kind, cfg, cwd, present);
   if (!prepared) return null;
 
   const label = `${language} ${kind}`;

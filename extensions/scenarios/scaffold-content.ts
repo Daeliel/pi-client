@@ -60,7 +60,7 @@ test(${JSON.stringify(params.title)}, async ({ page }) => {
 
   // DOM: await expect(page.getByText(/expected/i).first()).toBeVisible();
   // Canvas: review screenshot + assert something that fails on the wrong screen
-  await expect(page.locator("canvas, body")).toBeVisible();
+  await expect(page.locator("body")).toBeVisible(); // placeholder — replace with an assertion on this screen
 
   consoleCapture.assertClean();
 });

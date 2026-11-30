@@ -13,10 +13,20 @@ import polish from "../extensions/polish/index";
 import expand from "../extensions/expand/index";
 import once from "../extensions/once/index";
 import visionRelay from "../extensions/vision-relay/index";
+import plan from "../extensions/plan/index";
+import status from "../extensions/status/index";
+import autopilot from "../extensions/autopilot/index";
+import playtest from "../extensions/playtest/index";
+import notify from "../extensions/notify/index";
+import liveModels from "../extensions/live-models/index";
+import compaction from "../extensions/compaction/index";
+import contextBudget from "../extensions/context-budget/index";
 import { createHarness, reply, seenBy, writeProjectConfig } from "./harness";
 
 const h = await createHarness({
-  extensions: [antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, once, visionRelay],
+  // Every extension in package.json's "pi.extensions", in that order (a test keeps the two in step).
+  extensions: [antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, liveModels, compaction, contextBudget],
+  ui: {},
   files: { "package.json": JSON.stringify({ scripts: { dev: "vite" } }), "index.html": "<html></html>" },
 });
 writeProjectConfig(h.cwd, "browser-console.config.json", { autoConnect: false, autoLaunchBrowser: false });

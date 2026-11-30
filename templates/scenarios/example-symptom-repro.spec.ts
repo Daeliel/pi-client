@@ -45,7 +45,7 @@ test("symptom: reported screen shows expected content", async ({ page }) => {
   // await expect(page.getByText(/record/i).first()).toBeVisible();
 
   // Canvas/game: assert via screenshot in output/ + vision review, or app-specific probe if available
-  await expect(page.locator("canvas, body")).toBeVisible();
+  await expect(page.locator("body")).toBeVisible(); // placeholder — replace with an assertion on this screen
 
   consoleCapture.assertClean();
 });

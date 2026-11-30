@@ -247,8 +247,8 @@ is done).
   model/user-owned, so reordering is allowed; only status marks are extension-owned.)
 - **Never cuts mid-item.** When the remaining time will not cover the next item, autopilot
   finishes the current one and stops at a clean boundary with a report.
-- **Safety ceiling.** One item running far past the whole budget (e.g. 1.5× the budget
-  total) is stopped and marked blocked.
+- **Safety ceiling.** One item still unproven when the run has used `budgetCeiling` (1.5) ×
+  the budget is marked blocked; the budget check then stops the run at that boundary.
 
 **Pause/resume is the second half of the knob.** `/autopilot pause` any time;
 `/autopilot resume` later — even in a new session — continues from the blueprint, because
@@ -314,7 +314,10 @@ follow-up — the model never gets "fix these tests" and "start the next item" t
 
 The model can call `finish_autopilot` when it believes the scope is done. The extension
 checks: open items in scope? gates green? every `[x]` still passing (re-run their specs)?
-If not, the model is told what is still open and the run continues.
+If not, the model is told what is still open and the run continues. A done item that fails
+this re-check is reopened — at most twice: the third time it is blocked as unstable
+evidence (a flaky spec, an item another one keeps breaking), so the run can end. Items
+proven by `verify` share one run of the suite.
 
 ### Stuck items
 

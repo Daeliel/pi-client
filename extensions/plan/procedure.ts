@@ -1,3 +1,4 @@
+import { pointsPath } from "./sources";
 /** How to write a blueprint. Returned by write_blueprint / start_autopilot when none exists. */
 export function buildBlueprintProcedure(opts: {
   blueprintPath: string;
@@ -13,8 +14,9 @@ export function buildBlueprintProcedure(opts: {
   const images = opts.imageSearch
     ? "Use find_reference_images (or any image-search tool you have) for visual references; keep them with save_reference_image."
     : "If the user gave images, keep them with save_reference_image. If you have an image-search tool, use it and save results with save_reference_image.";
-  const points = opts.blueprintPath.replace(/BLUEPRINT\.md$/i, "POINTS.md");
-  const refs = opts.refsDir.replace(/^\.pi\/blueprint\//, "");
+  const points = pointsPath(opts.blueprintPath); // beside the blueprint, whatever it is called
+  const planDir = `${opts.blueprintPath.replace(/\\/g, "/").replace(/\/[^/]*$/, "")}/`;
+  const refs = opts.refsDir.replace(/\\/g, "/").startsWith(planDir) ? opts.refsDir.replace(/\\/g, "/").slice(planDir.length) : opts.refsDir;
   return `BLUEPRINT — write the plan to ${opts.blueprintPath} before any app code.${budget}
 
 1. Sources — what the plan is built from, kept as given. add_source for each: the user's request (text, word for word), every document they named (file), every image (file). Never rewrite a source.

@@ -1,19 +1,12 @@
-import { exec } from "node:child_process";
-import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-const pexec = promisify(exec);
+import { runCommand } from "../shared/run-command";
 
 const cliCache = new Map<string, string>();
 
 async function probe(cmd: string, cwd: string): Promise<boolean> {
-  try {
-    await pexec(`${cmd} --version`, { cwd, timeout: 15000, windowsHide: true });
-    return true;
-  } catch {
-    return false;
-  }
+  const r = await runCommand(`${cmd} --version`, { cwd, timeoutMs: 15000 });
+  return r.code === 0 && !r.timedOut && !r.aborted;
 }
 
 /** True when the project has @playwright/test installed locally. */

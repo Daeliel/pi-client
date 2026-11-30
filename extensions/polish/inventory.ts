@@ -37,11 +37,12 @@ export function emptyInventory(): Inventory {
   return { version: 1, surfaces: [] };
 }
 
+/** Letters and digits of any script: "設定" and "ホーム" are two surfaces, not both "surface". */
 export function slugify(name: string): string {
   return (
     name
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/[^\p{L}\p{N}]+/gu, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 48) || "surface"
   );

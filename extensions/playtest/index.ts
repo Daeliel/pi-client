@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { tryClaimGate } from "../shared/gate-orchestrator";
 import { registerOnceModifier } from "../shared/once";
 import { armPlaytestOnce, endPlaytestOnce, GATED_TOOLS, playtestOn, playtestSession, setPlaytestSession } from "../shared/playtest";
@@ -133,8 +133,8 @@ export default function (pi: ExtensionAPI) {
     return { systemPrompt: `${event.systemPrompt}\n\n${PROCEDURE}` };
   });
 
-  pi.on("tool_result", async (event) => {
-    if (playtestOn() && isEditTool(event.toolName) && !event.isError && extractEditPath(event.input)) edited = true;
+  pi.on("tool_result", async (event, ctx) => {
+    if (playtestOn() && isEditTool(event.toolName) && !event.isError && projectEditPath(event.input, ctx.cwd)) edited = true;
   });
 
   // Built something but did not hand over: ask once.

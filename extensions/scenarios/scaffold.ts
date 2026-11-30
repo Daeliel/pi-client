@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ScenariosConfig } from "./config";
 import type { ScenarioDefinition } from "./types";
-import { ensureScenariosDir, ensureWebScaffold, ensurePlaywrightProjectDeps } from "./engine";
+import { ensureScenariosDir, ensureWebScaffold, ensurePlaywrightProjectDeps, outsideProject, type InstallAsker } from "./engine";
 import {
   defaultTestFile,
   renderScaffoldContent,
@@ -30,6 +30,7 @@ export interface ScaffoldResult {
 export async function scaffoldScenario(
   cwd: string,
   config: ScenariosConfig,
+  asker: InstallAsker | undefined,
   params: ScaffoldParams,
 ): Promise<ScaffoldResult> {
   const id = params.id.trim();
@@ -51,10 +52,13 @@ export async function scaffoldScenario(
   const testFile =
     params.testFile?.trim() || defaultTestFile(params.template, id, config.scenariosDir);
   const scenario: ScenarioDefinition = { id, title, steps, testFile, kind };
+  if (outsideProject(cwd, testFile)) {
+    return { ok: false, scenario, testFile, created: false, scaffolded: [], pwInstallNote: null, message: `testFile ${testFile} is outside the project — use a path inside it.` };
+  }
 
   ensureScenariosDir(cwd, config);
   const scaffolded = ensureWebScaffold(cwd, config, [scenario]);
-  const pwInstallNote = kind === "web" ? await ensurePlaywrightProjectDeps(cwd) : null;
+  const pwInstallNote = kind === "web" ? await ensurePlaywrightProjectDeps(cwd, config, asker) : null;
 
   const abs = path.isAbsolute(testFile) ? testFile : path.join(cwd, testFile);
   if (fs.existsSync(abs)) {

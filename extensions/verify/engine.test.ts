@@ -80,6 +80,40 @@ describe("verify engine", () => {
   });
 });
 
+describe("file names on the command line", () => {
+  const appLint = {
+    ...DEFAULT_CONFIG,
+    languages: { app: { enabled: true, extensions: [".js"], lint: "node --check {files}" } },
+  };
+
+  it("a `$` in a file name reaches the command as written (Remix/SvelteKit route files)", { skip: process.platform === "win32" }, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-names-"));
+    try {
+      fs.mkdirSync(path.join(dir, "routes"));
+      fs.writeFileSync(path.join(dir, "routes", "$userId.js"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(dir, "it's `odd`.js"), "export const b = 1;\n");
+      const result = await verify(dir, ["routes/$userId.js", "it's `odd`.js"], appLint, ["lint"]);
+      assert.equal(result.failed, false, result.checks.map((c) => c.output).join("\n"));
+      assert.equal(result.ran, true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a file the change deleted is not handed to the linter", async () => {
+    const dir = tempProject({ "kept.js": "export const k = 1;\n" });
+    try {
+      const both = await verify(dir, ["kept.js", "gone.js"], appLint, ["lint"]);
+      assert.equal(both.failed, false, both.checks.map((c) => c.output).join("\n"));
+      const onlyGone = await verify(dir, ["gone.js"], appLint, ["lint"]);
+      assert.equal(onlyGone.failed, false);
+      assert.match(onlyGone.checks[0]?.reason ?? "", /deleted/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("verify scopes", () => {
   function tree(files: Record<string, string>): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-scopes-"));

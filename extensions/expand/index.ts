@@ -32,9 +32,11 @@ import {
 import { runCriticCompletion } from "../polish/critic";
 import { isGateClaimed, resetGateClaim, tryClaimGate, registerGateReset } from "../shared/gate-orchestrator";
 import { syncOwnedTools } from "../shared/tool-activation";
+import { ChangeWindow, inPiDir, newPaths, watchShellRuns } from "../shared/changes";
+import { isCodePath } from "../shared/edit-tools";
 
 const TOOLS = ["expand_map", "expand_propose", "expand_fit"];
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { registerOnceModifier } from "../shared/once";
 import { withGateWorkingMessage } from "../shared/working-status";
 
@@ -94,6 +96,10 @@ export default function (pi: ExtensionAPI) {
   let resetOnNextStart = false;
   let editSerial = 0;
   let cwdForOnce = "";
+  /** What a build changed by any means: work done through the shell is a build too. */
+  const changes = new ChangeWindow();
+
+  watchShellRuns(pi);
 
   function idleTask(): TaskState {
     return { mode: "idle", axes: [...EXPAND_AXES], focus: "", autoBudget: null, building: [], fitDone: 0, editSerialAtFit: -1, changedFiles: new Set(), warned: new Set() };
@@ -125,6 +131,7 @@ export default function (pi: ExtensionAPI) {
   function arm(next: Partial<TaskState> & { mode: Mode }) {
     task = { ...idleTask(), ...next };
     taskArmed = true;
+    if (next.mode === "build" && cwdForOnce) changes.restart(cwdForOnce);
   }
 
   // ---------- visibility ----------
@@ -234,9 +241,9 @@ export default function (pi: ExtensionAPI) {
     return { systemPrompt: `${event.systemPrompt}\n\n${procedure}` };
   });
 
-  pi.on("tool_result", async (event, _ctx) => {
+  pi.on("tool_result", async (event, ctx) => {
     if (!isEditTool(event.toolName) || event.isError) return;
-    const p = extractEditPath(event.input);
+    const p = projectEditPath(event.input, ctx.cwd);
     if (!p) return;
     editSerial += 1;
     if (task.mode === "build") task.changedFiles.add(p);
@@ -256,7 +263,23 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    const wantsFit = task.fitDone < config.fitPasses && task.changedFiles.size > 0 && task.editSerialAtFit !== editSerial;
+    // Changes made without an edit tool (the shell, a generator) are part of the build.
+    const elsewhere = newPaths(ctx.cwd, task.changedFiles, changes.changed().filter((f) => isCodePath(f) && !inPiDir(f)));
+    for (const f of elsewhere) task.changedFiles.add(f);
+    if (elsewhere.length > 0) editSerial += 1;
+
+    // Nothing changed at all: nothing was built. Marking it done would also close the idea for
+    // good — done ideas are refused when proposed again.
+    if (task.changedFiles.size === 0) {
+      finish(
+        ctx,
+        `Expand: #${ideas.map((i) => i.n).join(", #")} — no files were changed, so nothing was built. Left marked "building": ` +
+          `/expand build ${ideas.map((i) => i.n).join(" ")} to try again, /expand done <n> if it was already there, /expand reject <n> to drop it.`,
+      );
+      return;
+    }
+
+    const wantsFit = task.fitDone < config.fitPasses && task.editSerialAtFit !== editSerial;
     if (!wantsFit) {
       for (const i of ideas) setIdeaStatus(i, "done", task.fitDone > 0 ? `fit-checked ${task.fitDone}x` : undefined);
       save(ctx);
@@ -432,6 +455,7 @@ export default function (pi: ExtensionAPI) {
         task.building = picked.map((i) => i.n);
         task.changedFiles.clear();
         task.fitDone = 0;
+        changes.restart(ctx.cwd);
         showState(ctx);
         notify(ctx, `Expand auto: building ${picked.map((i) => `#${i.n} ${i.title}`).join(", ")}. Fit check follows. Esc stops it.`);
         lines.push(`Recorded ${added.length} idea(s). AUTO-PICKED ${picked.map((i) => `#${i.n}`).join(", ")} — build them now:`, "", buildBuildPrompt(picked, ledger));

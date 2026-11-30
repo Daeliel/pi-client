@@ -30,7 +30,15 @@ const BELOW_FOLD_HINT =
 const LAYOUT_PROOF_HINT =
   /\b(achievement|layout|position|two per row|fit two|overlap|misalign|scroll down|scrolled)\b/i;
 
-const STORAGE_CHEAT = /localStorage\.(get|set)Item|sessionStorage\.(get|set)Item/;
+/**
+ * Writing to browser storage puts the app in a state no user action produced. Reading it is
+ * proof (a "settings are saved" spec has to look), so only writes count.
+ */
+const STORAGE_CHEAT =
+  /(?:localStorage|sessionStorage)\s*\.\s*(?:setItem|removeItem|clear)\s*\(|(?:localStorage|sessionStorage)\s*(?:\.\s*[\w$]+|\[[^\]]+\])\s*=(?!=)/;
+
+/** Any assertion at all: expect(…), expect.poll/soft, or node's assert. */
+const HAS_ASSERTION = /\bexpect\s*(?:\.\s*\w+\s*)?\(|\bassert\s*(?:\.\s*\w+\s*)?\(/;
 
 const DOM_SCROLL_CHEAT = /window\.scroll|document\.scroll|scrollBy\s*\(|scrollTo\s*\(/;
 
@@ -42,7 +50,7 @@ function walkSpecs(dir: string, visit: (abs: string, relFromDir: string) => void
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const abs = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === "helpers" || entry.name === "output") continue;
+      if (entry.name === "helpers" || entry.name === "output" || entry.name === "node_modules" || entry.name === "test-results" || entry.name.startsWith(".")) continue;
       walkSpecs(abs, visit);
       continue;
     }
@@ -164,7 +172,8 @@ export function evaluateWrites(rawBody: string): boolean {
 /** Bodies of every page.evaluate(...) call (paren-matched, strings ignored). */
 export function evaluateBodies(text: string): string[] {
   const bodies: string[] = [];
-  const re = /page\.evaluate\s*\(/g;
+  // page.evaluate, and the same thing on a frame, locator or handle ($eval, evaluateAll…).
+  const re = /\.\s*(?:evaluate(?:Handle|All)?|\$\$?eval)\s*\(/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     let depth = 1;
@@ -360,11 +369,22 @@ export function isJourneySpec(text: string): boolean {
   return /test(?:\.\w+)?\s*\(\s*["'`][^"'`]*@journey\b/.test(text);
 }
 
+/**
+ * A journey in a script spec (pytest, a shell or Go test — whatever the project runs its
+ * scenarios with): the @journey marker in a test name, docstring or comment, or a test
+ * function named …_journey.
+ */
+export function isScriptJourneySpec(text: string): boolean {
+  return /@journey\b/.test(text) || /\b(?:def|func|fn|function)\s+test\w*_journey\b/i.test(text);
+}
+
 export interface SpecScanOptions {
   /** Project renders its UI into a canvas (e.g. Flutter web): apply canvas rules to every spec. */
   canvasProject?: boolean;
   /** The model cannot see images: layout proof is measured in the spec, not screenshots it would have to review. */
   blind?: boolean;
+  /** Whole spec files (the gate, the audit): a file with no assertion at all is blocked. Off for fragments. */
+  requireAssertion?: boolean;
 }
 
 /** Proof a model can read without seeing: measured boxes, computed styles, scroll position, text. */
@@ -388,11 +408,26 @@ export function scanSpecFileContent(rel: string, text: string, options: SpecScan
   const screenshotCount = (text.match(/screenshotStep|page\.screenshot/g) ?? []).length;
   const usesCanvasHelper = /canvas-interaction/.test(text);
 
-  if (STORAGE_CHEAT.test(text)) {
+  // Comments and string contents are not code: a commented-out `// await expect(…)` asserts nothing.
+  const code = stripStrings(text);
+  if (STORAGE_CHEAT.test(code)) {
     warnings.push({
       file: rel,
       blocking: true,
-      message: "Uses localStorage/sessionStorage — not valid UI proof; drive the UI and assert on the named screen.",
+      message:
+        "Writes to localStorage/sessionStorage — that sets up a state no user action produced; drive the UI instead. " +
+        "Reading storage to check what the app saved is fine.",
+    });
+  }
+
+  // A spec that asserts nothing passes whatever the app does.
+  if (options.requireAssertion && !HAS_ASSERTION.test(code)) {
+    warnings.push({
+      file: rel,
+      blocking: true,
+      message:
+        "Spec has no assertion (no expect(…)) — it passes whatever the app does. Assert what the user should see on the screen it ends on " +
+        "(visible text, a value, a measured box). A console check alone (assertClean) is not proof of the flow.",
     });
   }
 
@@ -552,23 +587,35 @@ export function scanSpecPatterns(cwd: string, config: ScenariosConfig): SpecPatt
       return;
     }
     const rel = path.relative(cwd, abs).replace(/\\/g, "/");
-    warnings.push(...scanSpecFileContent(rel, text, { canvasProject, blind: config.modelBlind }));
+    warnings.push(...scanSpecFileContent(rel, text, { canvasProject, blind: config.modelBlind, requireAssertion: true }));
   });
 
   return warnings;
 }
 
-/** Spec files (repo-relative) with a @journey test. */
+/** Spec files (repo-relative) with a @journey test — Playwright (*.spec.ts) or script specs (*.spec.py, …). */
 export function findJourneySpecs(cwd: string, config: ScenariosConfig): string[] {
   const out: string[] = [];
-  walkSpecs(path.join(cwd, config.scenariosDir), (abs, name) => {
-    if (isScratchSpecFile(name)) return;
-    try {
-      if (isJourneySpec(fs.readFileSync(abs, "utf8"))) out.push(path.relative(cwd, abs).split(path.sep).join("/"));
-    } catch {
-      /* unreadable: not a journey */
+  const visit = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "helpers" && entry.name !== "output") visit(abs);
+        continue;
+      }
+      const ext = /\.spec\.(\w+)$/i.exec(entry.name)?.[1];
+      if (!ext || isScratchSpecFile(entry.name)) continue;
+      try {
+        const text = fs.readFileSync(abs, "utf8");
+        const playwright = /^(ts|tsx|js|jsx|mjs|cjs)$/i.test(ext);
+        if (playwright ? isJourneySpec(text) : isScriptJourneySpec(text)) out.push(path.relative(cwd, abs).split(path.sep).join("/"));
+      } catch {
+        /* unreadable: not a journey */
+      }
     }
-  });
+  };
+  visit(path.join(cwd, config.scenariosDir));
   return out;
 }
 

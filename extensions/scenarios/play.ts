@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ScenariosConfig } from "./config";
 import { resolvePlaywrightCli } from "./playwright-cli";
-import { killTree } from "../shared/run-command";
+import { killTree, shellQuote } from "../shared/run-command";
 
 /**
  * Play mode: the model uses the app like a user — move, click, press, type — one step
@@ -16,7 +16,7 @@ import { killTree } from "../shared/run-command";
  * Exploring only — proof is still a spec passing run_scenarios.
  */
 
-export const PLAY_SPEC = ".pi/scenarios/__play-session.spec.ts";
+export const PLAY_SPEC_NAME = "__play-session.spec.ts";
 export const PLAY_DIR = ".pi/play";
 
 export type PlayAction =
@@ -158,12 +158,14 @@ export class PlaySession {
     const dir = this.dir();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    const spec = path.join(this.cwd, PLAY_SPEC);
+    // In the project's scenarios folder (wherever its config puts that): Playwright's testDir.
+    const specRel = path.posix.join(this.config.scenariosDir.replace(/\\/g, "/"), PLAY_SPEC_NAME);
+    const spec = path.join(this.cwd, specRel);
     fs.mkdirSync(path.dirname(spec), { recursive: true });
     fs.writeFileSync(spec, PLAY_SPEC_TEMPLATE, "utf8");
 
     const pw = await resolvePlaywrightCli(this.cwd);
-    const cmd = `${pw} test "${PLAY_SPEC}" --config "${this.config.playwrightConfig}" --workers 1 --retries 0 --timeout 0 --reporter line`;
+    const cmd = `${pw} test ${shellQuote(specRel)} --config ${shellQuote(this.config.playwrightConfig)} --workers 1 --retries 0 --timeout 0 --reporter line`;
     this.output = "";
     this.step = 0;
     this.recorded.length = 0;
@@ -325,6 +327,8 @@ export function buildSpecFromRecording(opts: {
   startUrl: string;
   steps: Array<{ actions: PlayAction[]; settleMs: number }>;
   hasConsoleHelper: boolean;
+  /** The project's scenarios folder (default .pi/scenarios). */
+  scenariosDir?: string;
 }): string {
   const body: string[] = [];
   if (opts.hasConsoleHelper) body.push("const consoleCapture = attachConsoleCapture(page);");
@@ -336,7 +340,7 @@ export function buildSpecFromRecording(opts: {
   });
   body.push(
     "",
-    `await page.screenshot({ path: ${lit(`.pi/scenarios/output/${opts.name}-end.png`)} });`,
+    `await page.screenshot({ path: ${lit(`${(opts.scenariosDir ?? ".pi/scenarios").replace(/\\/g, "/")}/output/${opts.name}-end.png`)} });`,
     "// TODO: assert what this path proves — on the screen it ends on (a readable value, visible text, or the screenshot reviewed).",
   );
   if (opts.hasConsoleHelper) body.push("consoleCapture.assertClean();");

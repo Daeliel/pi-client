@@ -17,3 +17,16 @@ describe("edit paths", () => {
     assert.equal(normalizeToolPath("D:\\a.ts", "win32"), "D:\\a.ts");
   });
 });
+
+describe("project edit paths", () => {
+  it("a file in the project counts; one outside it (Pi's settings, another repo) does not", async () => {
+    const { projectEditPath } = await import("./edit-tools.ts");
+    const path = await import("node:path");
+    const cwd = path.resolve("/work/app");
+    assert.equal(projectEditPath({ path: "src/a.ts" }, cwd), "src/a.ts");
+    assert.equal(projectEditPath({ path: path.join(cwd, "b.py") }, cwd), path.join(cwd, "b.py"));
+    assert.equal(projectEditPath({ path: "../other/c.ts" }, cwd), null);
+    assert.equal(projectEditPath({ path: path.resolve("/home/me/.pi/research.config.json") }, cwd), null);
+    assert.equal(projectEditPath({}, cwd), null);
+  });
+});

@@ -108,4 +108,32 @@ describe("the project before the change", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("a tracked file deleted through the shell is part of the change, and is back while the before-state is checked", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-before-rm-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+      fs.writeFileSync(path.join(dir, "helper.py"), "def h():\n    return 1\n");
+      fs.writeFileSync(path.join(dir, "already_gone.py"), "x = 1\n");
+      git("init", "-q");
+      git("config", "user.email", "t@example.com");
+      git("config", "user.name", "t");
+      git("add", "-A");
+      git("commit", "-q", "-m", "start");
+      fs.rmSync(path.join(dir, "already_gone.py")); // deleted before the task: not this change
+
+      const store = new BeforeStore(dir);
+      store.start();
+      fs.rmSync(path.join(dir, "helper.py")); // rm through the shell: no edit tool saw it
+      const world = store.world((abs) => abs.endsWith(".py"))!;
+      assert.deepEqual(world.foundChanged.map((f) => path.basename(f)), ["helper.py"]);
+      assert.equal(world.trusted, true);
+      const during = await world.run(async () => fs.existsSync(path.join(dir, "helper.py")));
+      assert.equal(during, true, "the file is there in the before-state");
+      assert.equal(fs.existsSync(path.join(dir, "helper.py")), false, "and gone again afterwards");
+      store.clear();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

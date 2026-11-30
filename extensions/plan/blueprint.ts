@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomic } from "../shared/json-config";
 
 /**
  * BLUEPRINT.md — the single source of truth. Content (items, criteria, tiers, notes) is
@@ -129,9 +130,8 @@ export function readBlueprint(cwd: string, rel: string): { text: string; parsed:
 }
 
 export function writeBlueprint(cwd: string, rel: string, text: string): void {
-  const abs = path.resolve(cwd, rel);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, text, "utf8");
+  // The plan and its progress: never left half-written.
+  writeFileAtomic(path.resolve(cwd, rel), text);
 }
 
 /**

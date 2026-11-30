@@ -68,7 +68,7 @@ import {
 import { presentVisionToSession } from "../shared/vision-relay";
 import { scaffoldScenario } from "./scaffold";
 import { resetGateClaim, tryClaimGate, isGateClaimed, registerGateReset } from "../shared/gate-orchestrator";
-import { extractEditPath, isCodePath, isEditTool } from "../shared/edit-tools";
+import { extractEditPath, projectEditPath, isCodePath, isEditTool } from "../shared/edit-tools";
 import { classifyScenarioFailure, formatClassifiedFailure } from "../shared/failure-classify";
 import { detectStacks, formatStackDoctorLines, shouldInjectWebProcedure } from "../shared/stack-detect";
 import { withGateWorkingMessage } from "../shared/working-status";
@@ -78,6 +78,7 @@ import { syncOwnedTools } from "../shared/tool-activation";
 import { attemptNotes, giveUpNote, RepeatTracker } from "../shared/gate-messages";
 import { playtestOn } from "../shared/playtest";
 import { isBlind, onEyesChange } from "../shared/eyes";
+import { ChangeWindow, inPiDir, newPaths, watchShellRuns } from "../shared/changes";
 
 const TOOLS = [
   "scaffold_scenario",
@@ -146,12 +147,25 @@ export default function (pi: ExtensionAPI) {
   /** Set once the same failure repeated askUserAfter times: the model may ask the user to look. */
   let askOffer: { specs: string[] } | null = null;
 
+  /**
+   * What changed in the project since the pending changes were last settled, by any means —
+   * the edit tools report only their own edits, and work done through the shell must reach
+   * the gate too.
+   */
+  const changes = new ChangeWindow();
+
+  watchShellRuns(pi);
+  /** A visual-QA screenshot of the current changes was put to the model (see confirm_visual_qa). */
+  let qaShotShown = false;
+
   function clearChanges() {
     changedFiles.clear();
     meter.clear();
     lightClaim = null;
     askTracker.reset();
     askOffer = null;
+    qaShotShown = false;
+    changes.restart(); // what is settled now is not found again
   }
   let visualQaConfirmed = false;
   let scenarios: ScenarioDefinition[] = [];
@@ -255,9 +269,40 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  function isScenarioSpecPath(p: string): boolean {
-    const n = p.replace(/\\/g, "/").toLowerCase();
-    return n.includes("/.pi/scenarios/") && (n.endsWith(".spec.ts") || n.endsWith(".test.py"));
+  /** A spec file in the scenarios folder — wherever the project's config puts that folder. */
+  function isScenarioSpecPath(ctx: ExtensionContext, p: string): boolean {
+    const dir = path.resolve(ctx.cwd, cfg(ctx).scenariosDir);
+    const rel = path.relative(dir, path.resolve(ctx.cwd, p));
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+    const n = rel.toLowerCase();
+    return n.endsWith(".spec.ts") || n.endsWith(".test.py");
+  }
+
+  /**
+   * Files changed without an edit tool (the shell, a script) join the pending changes.
+   * In Pi's own folder only the model's specs count: pi-client writes the rest itself.
+   */
+  function addChangesMadeElsewhere(ctx: ExtensionContext) {
+    const found = changes.changed().filter((f) => {
+      if (!isCodePath(f)) return false;
+      if (!inPiDir(f)) return true;
+      // A spec that is gone needs no proof (and housekeeping deletes specs itself).
+      return isScenarioSpecPath(ctx, f) && !path.basename(f).startsWith("__") && fs.existsSync(path.resolve(ctx.cwd, f));
+    });
+    const added = newPaths(ctx.cwd, changedFiles, found);
+    if (added.length === 0) return;
+    for (const f of added) {
+      changedFiles.add(f);
+      if (isWebFile(f)) {
+        visualQaConfirmed = false;
+        qaShotShown = false;
+      }
+      if (isScenarioSpecPath(ctx, f)) {
+        if (!specsCreatedThisSession.includes(f)) specsCreatedThisSession.push(f);
+        seenSpecFiles.add(specPathKey(ctx.cwd, f));
+      }
+    }
+    persist();
   }
 
   /**
@@ -317,7 +362,7 @@ export default function (pi: ExtensionAPI) {
   // Remember each file before its first edit, so a light change can be measured.
   pi.on("tool_call", async (event, ctx) => {
     if (!isEditTool(event.toolName)) return;
-    const p = extractEditPath("input" in event ? event.input : undefined);
+    const p = projectEditPath("input" in event ? event.input : undefined, ctx.cwd);
     if (p) meter.snapshot(ctx.cwd, p);
   });
 
@@ -328,7 +373,7 @@ export default function (pi: ExtensionAPI) {
     const editPath = isEditTool(event.toolName) ? extractEditPath(input) : null;
     const command = typeof input?.command === "string" ? input.command : "";
     const touchesSpecs =
-      (editPath !== null && isScenarioSpecPath(path.resolve(ctx.cwd, editPath))) ||
+      (editPath !== null && isScenarioSpecPath(ctx, editPath)) ||
       (/\.pi[\\/]+scenarios/i.test(command) && /\b(rm|del|mv|move|rename|unlink|Remove-Item|Move-Item)\b/i.test(command));
     if (!touchesSpecs) return;
     return {
@@ -390,6 +435,10 @@ export default function (pi: ExtensionAPI) {
     repeats.reset();
     askTracker.reset();
     askOffer = null;
+    // Nothing pending: the window opens here, so what the user changed between prompts is
+    // not taken for the model's work.
+    if (changedFiles.size === 0) changes.restart(ctx.cwd);
+    else changes.start(ctx.cwd);
     if (playtestOn()) return; // playtest mode: the user is the check
     const config = cfg(ctx);
     if (!config.enabled) return;
@@ -425,16 +474,24 @@ export default function (pi: ExtensionAPI) {
     const config = cfg(ctx);
     if (!config.enabled || !isEditTool(event.toolName)) return;
 
-    const p = extractEditPath(event.input);
-    if (p && !changedFiles.has(p)) {
+    const p = projectEditPath(event.input, ctx.cwd);
+    if (!p) return;
+    // Every web edit — not only the first to a file — makes an earlier visual approval stale.
+    if (isWebFile(p) && !event.isError && (visualQaConfirmed || qaShotShown)) {
+      visualQaConfirmed = false;
+      qaShotShown = false;
+      if (changedFiles.has(p)) persist();
+    }
+    if (!changedFiles.has(p)) {
       changedFiles.add(p);
       if (isWebFile(p)) {
         visualQaConfirmed = false;
+        qaShotShown = false;
       }
-      if (isScenarioSpecPath(p) && !specsCreatedThisSession.includes(p)) {
+      if (isScenarioSpecPath(ctx, p) && !specsCreatedThisSession.includes(p)) {
         specsCreatedThisSession.push(p);
       }
-      if (isScenarioSpecPath(p)) seenSpecFiles.add(specPathKey(ctx.cwd, p));
+      if (isScenarioSpecPath(ctx, p)) seenSpecFiles.add(specPathKey(ctx.cwd, p));
       persist();
     }
   });
@@ -500,7 +557,7 @@ export default function (pi: ExtensionAPI) {
   ): { run: ScenarioDefinition[]; note: string } {
     if (all || cfg(ctx).level !== "standard") return { run: toRun, note: "" };
     const focus = [...scenarios.map((s) => s.testFile), ...specsCreatedThisSession];
-    const pick = pickStandard(ctx.cwd, toRun, changedFiles, focus);
+    const pick = pickStandard(ctx.cwd, toRun, changedFiles, focus, undefined, cfg(ctx).scenariosDir);
     return { run: pick.run, note: formatStandardNote(pick) };
   }
 
@@ -577,6 +634,7 @@ export default function (pi: ExtensionAPI) {
     if (playtestOn()) return; // playtest mode: the user is the check
     const config = cfg(ctx);
     if (!config.enabled || !config.blocking) return;
+    addChangesMadeElsewhere(ctx);
     if (config.gateOnCodeChanges && ![...changedFiles].some(isCodePath)) {
       // Docs/notes/assets only — nothing behavioural to prove. Forget them so they
       // do not make a later unrelated turn look like a code change.
@@ -695,10 +753,19 @@ export default function (pi: ExtensionAPI) {
             `Result bar is **product**, and no @journey spec exists (attempt ${fixAttempts}/${config.maxFixAttempts}). ` +
               `Write one under ${config.scenariosDir}: the main thing a user comes to do, start to finish, every step through real input ` +
               `(clicks, keys, typing — no app functions for the user's actions; hooks only to set conditions, each declared as // @hooks: name — why). ` +
-              `Title ends with @journey. Then run_scenarios. If a step cannot be done through the UI, that is the bug to fix.`,
+              `Title ends with @journey (a script spec — pytest and the like — marks it with @journey or names the test test_…_journey). ` +
+              `Then run_scenarios. If a step cannot be done through the UI, that is the bug to fix.`,
             { deliverAs: "followUp" },
           );
           return;
+        }
+        // Out of attempts: say so, as every other give-up does — a quiet pass here read as "done".
+        if (fixAttempts >= config.maxFixAttempts) {
+          ctx.ui.notify(
+            `Result bar is product, but no @journey spec was written after ${config.maxFixAttempts} attempts — the main flow is NOT proven end to end.`,
+            "error",
+          );
+          leaveGiveUpNote(fixAttempts, "result bar is product and no @journey spec exists: the main flow is not proven end to end through real input");
         }
       }
 
@@ -751,26 +818,71 @@ export default function (pi: ExtensionAPI) {
         }
 
         const mode = qaMode(config);
-        qaFixAttempts += 1;
-        persist();
-        const intro =
-          mode === "human"
-            ? `Visual QA (human mode, attempt ${qaFixAttempts}/${config.maxFixAttempts}): review the screenshot. ` +
-              `Approve with /scenarios qa approve when layout looks correct (model confirm_visual_qa is ignored in human mode).`
-            : `Visual QA (attempt ${qaFixAttempts}/${config.maxFixAttempts}): review the screenshot before finishing. ` +
-              `Tests may pass while layout still looks wrong. Call confirm_visual_qa when done.`;
+        const shot = path.join(ctx.cwd, capture.outputPath);
 
-        if (config.qaShot.blocking) {
-          if (!tryClaimGate("qa")) return;
-          await sendVisionFollowUp(ctx, intro, [path.join(ctx.cwd, capture.outputPath)], config);
-          return;
-        }
+        if (mode === "human") {
+          // The user approves, so the user is asked. Sending this to the model only made it
+          // answer a question it cannot settle, once per attempt, until the gate gave up.
+          if (!ctx.hasUI) {
+            visualQaConfirmed = true;
+            qaFixAttempts = 0;
+            persist();
+            pi.sendMessage(
+              {
+                customType: "foundation-gate",
+                content: `[visual QA] Not reviewed: approval is the user's and there is no one to ask in this mode. Screenshot: ${capture.outputPath}. Do not say the look was checked.`,
+                display: true,
+              },
+              { deliverAs: "nextTurn" },
+            );
+          } else {
+            const yes = "Looks right";
+            const no = "Not right — I'll say what";
+            const answer = await ctx.ui.select(`Visual QA — screenshot of the current changes: ${capture.outputPath}`, [yes, no]);
+            if (skippedSince(mark, "qa")) return;
+            if (answer === yes) {
+              visualQaConfirmed = true;
+              qaFixAttempts = 0;
+              persist();
+            } else if (answer === no) {
+              const note = ((await ctx.ui.input("What looks wrong?", "e.g. the header overlaps the list")) ?? "").trim();
+              if (!tryClaimGate("qa")) return;
+              qaFixAttempts += 1;
+              persist();
+              await sendVisionFollowUp(
+                ctx,
+                `Visual QA (attempt ${qaFixAttempts}/${config.maxFixAttempts}): the user looked at the screenshot and says it does not look right` +
+                  `${note ? `: "${note}"` : ""}. Fix that, then finish again — they are shown a new screenshot.`,
+                [shot],
+                config,
+              );
+              return;
+            } else {
+              // Dismissed: not a verdict. The changes stay pending and the question comes back.
+              ctx.ui.notify(`Visual QA not answered — the changes stay unapproved. /scenarios qa approve once you have looked (${capture.outputPath}).`, "warning");
+              return;
+            }
+          }
+        } else {
+          qaFixAttempts += 1;
+          qaShotShown = true;
+          persist();
+          const intro =
+            `Visual QA (attempt ${qaFixAttempts}/${config.maxFixAttempts}): review the screenshot before finishing. ` +
+            `Tests may pass while layout still looks wrong. Call confirm_visual_qa when done.`;
 
-        const { images, paths } = await loadVisionImages([path.join(ctx.cwd, capture.outputPath)], config);
-        if (images.length > 0) {
-          ctx.ui.notify(`${intro}\n(saved ${capture.outputPath})`, "info");
-          const content = await presentVisionToSession(ctx, intro, images, paths);
-          pi.sendUserMessage(content, { deliverAs: "followUp" });
+          if (config.qaShot.blocking) {
+            if (!tryClaimGate("qa")) return;
+            await sendVisionFollowUp(ctx, intro, [shot], config);
+            return;
+          }
+
+          const { images, paths } = await loadVisionImages([shot], config);
+          if (images.length > 0) {
+            ctx.ui.notify(`${intro}\n(saved ${capture.outputPath})`, "info");
+            const content = await presentVisionToSession(ctx, intro, images, paths);
+            pi.sendUserMessage(content, { deliverAs: "followUp" });
+          }
         }
       }
 
@@ -891,7 +1003,11 @@ export default function (pi: ExtensionAPI) {
       }
       const offer = askOffer;
       const yes = "Yes — it is right";
-      const choice = await ctx.ui.select(`Please check: ${params.what}\nHow to look: ${params.howToLook}`, [yes, "No — something is off"]);
+      // A yes closes the check for every spec that is failing, so the user is told which.
+      const closes = offer.specs.length
+        ? `\nYes also accepts these failing checks as fine: ${offer.specs.slice(0, 8).join(", ")}${offer.specs.length > 8 ? ", …" : ""}`
+        : "";
+      const choice = await ctx.ui.select(`Please check: ${params.what}\nHow to look: ${params.howToLook}${closes}`, [yes, "No — something is off"]);
       if (choice === undefined) return text("The user did not answer. Keep fixing, or tell them what still fails.");
       if (choice === yes) {
         const file = path.join(ctx.cwd, cfg(ctx).scenariosDir, "verified-by-user.json");
@@ -955,7 +1071,7 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const config = cfg(ctx);
-      const result = await scaffoldScenario(ctx.cwd, config, {
+      const result = await scaffoldScenario(ctx.cwd, config, ctx, {
         template: params.template,
         id: params.id,
         title: params.title,
@@ -1022,7 +1138,8 @@ export default function (pi: ExtensionAPI) {
       }
 
       const scaffolded = ensureWebScaffold(ctx.cwd, config, valid);
-      const pwInstallNote = await ensurePlaywrightProjectDeps(ctx.cwd);
+      // Only web specs import Playwright; an API or script scenario needs nothing installed.
+      const pwInstallNote = valid.some((v) => v.kind === "web") ? await ensurePlaywrightProjectDeps(ctx.cwd, config, ctx) : null;
       scenarios = valid;
       persist();
 
@@ -1265,7 +1382,7 @@ export default function (pi: ExtensionAPI) {
       }
       try {
         if (!play?.running || params.url) {
-          ensureWebScaffold(ctx.cwd, config, [{ id: "play", title: "play", steps: "-", testFile: ".pi/scenarios/play", kind: "web" }]);
+          ensureWebScaffold(ctx.cwd, config, [{ id: "play", title: "play", steps: "-", testFile: `${config.scenariosDir}/play`, kind: "web" }]);
           play = play ?? new PlaySession(ctx.cwd, config);
           const first = await play.start(params.url ?? config.qaShot.urlPath ?? "/", signal);
           if (actions.length === 0) {
@@ -1321,7 +1438,7 @@ export default function (pi: ExtensionAPI) {
       }
       const hasConsoleHelper = fs.existsSync(path.join(ctx.cwd, config.scenariosDir, "helpers", "console-capture.ts"));
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, buildSpecFromRecording({ name: stem, title: params.title, startUrl: play.startUrl, steps: play.recorded, hasConsoleHelper }), "utf8");
+      fs.writeFileSync(abs, buildSpecFromRecording({ name: stem, title: params.title, startUrl: play.startUrl, steps: play.recorded, hasConsoleHelper, scenariosDir: config.scenariosDir }), "utf8");
       return {
         content: [
           {
@@ -1407,6 +1524,22 @@ export default function (pi: ExtensionAPI) {
             },
           ],
           details: { approved: false },
+        };
+      }
+      // An approval is of a screenshot: one taken of the changes as they are now and put to
+      // you by the gate. Without it there is nothing that was looked at.
+      if (config.qaShot.blocking && !qaShotShown) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                "Not recorded: no visual-QA screenshot of the current changes has been shown to you yet (or the UI changed after it). " +
+                "Finish your work — the gate takes the screenshot and asks you then.",
+            },
+          ],
+          details: { approved: false, reason: "no screenshot shown" },
+          isError: true,
         };
       }
       visualQaConfirmed = true;
@@ -1891,9 +2024,13 @@ export default function (pi: ExtensionAPI) {
         const progress = runProgress(ctx, "Running scenarios");
         let result: Awaited<ReturnType<typeof runScenarios>>;
         try {
-          result = await runScenarios(ctx.cwd, toRun, config, undefined, undefined, progress.update);
+          result = await runScenarios(ctx.cwd, toRun, config, skipAwareSignal("scenarios"), undefined, progress.update);
         } finally {
           progress.done();
+        }
+        if (!result.ran && !result.failed && result.checks.length < toRun.length) {
+          ctx.ui.notify("Scenario run stopped.", "info");
+          return;
         }
         recordRunResults(result, toRun, ctx);
         const report = withVanishedNote(formatReport(result, toRun));
@@ -1921,9 +2058,13 @@ export default function (pi: ExtensionAPI) {
         const progress = runProgress(ctx, "Running scenarios");
         let result: Awaited<ReturnType<typeof runScenarios>>;
         try {
-          result = await runScenarios(ctx.cwd, toRun, config, undefined, undefined, progress.update);
+          result = await runScenarios(ctx.cwd, toRun, config, skipAwareSignal("scenarios"), undefined, progress.update);
         } finally {
           progress.done();
+        }
+        if (!result.ran && !result.failed && result.checks.length < toRun.length) {
+          ctx.ui.notify("Scenario run stopped.", "info");
+          return;
         }
         recordRunResults(result, toRun, ctx);
         const report = withVanishedNote(formatReport(result, toRun));

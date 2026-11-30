@@ -25,12 +25,20 @@ export interface VisionRelayConfig {
    * stronger vision model on another server. Off: the relay is for text-only models.
    */
   overrideModelVision: boolean;
+  /**
+   * Let Auto pick a vision model on a cloud host. Off: Auto stays on this PC, the local
+   * network and the session model's own provider, so screenshots and pasted images never
+   * leave for a host the user did not choose. A cloud model chosen by name (`relayModel`,
+   * /vision) is always used.
+   */
+  allowCloudAuto: boolean;
 }
 
 export const DEFAULT_CONFIG: VisionRelayConfig = {
   enabled: true,
   relayModel: "",
   overrideModelVision: false,
+  allowCloudAuto: false,
   maxTokens: 900,
   maxImageBytesPerRequest: 32 * 1024 * 1024,
 };
@@ -190,6 +198,33 @@ export function rankRelayCandidates(available: string[], sessionProvider: string
   return [...sameProvider, ...rest];
 }
 
+/**
+ * The vision models Auto may use, best first. A key that happens to be in the environment
+ * (AWS, a cloud API key) makes that provider's models "available": Auto must not send the
+ * user's screenshots there on its own. Models on this PC, on the local network, or on the
+ * provider the session already talks to are fine; cloud ones only with `allowCloudAuto`.
+ * `cloudOnly` lists what was left out, for the message.
+ */
+export function autoRelayCandidates(
+  ctx: ExtensionContext,
+  config: VisionRelayConfig = ctx.cwd ? loadVisionRelayConfig(ctx.cwd) : DEFAULT_CONFIG,
+): { specs: string[]; cloudOnly: string[] } {
+  const sessionKey = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
+  const ranked = rankRelayCandidates(listVisionModels(ctx), ctx.model?.provider, sessionKey);
+  if (config.allowCloudAuto) return { specs: ranked, cloudOnly: [] };
+  const specs: string[] = [];
+  const cloudOnly: string[] = [];
+  for (const spec of ranked) {
+    const slash = spec.indexOf("/");
+    const provider = spec.slice(0, slash);
+    const model = ctx.modelRegistry.find(provider, spec.slice(slash + 1));
+    const cloud = whereServed((model as { baseUrl?: string } | undefined)?.baseUrl).startsWith("cloud");
+    if (cloud && provider !== ctx.model?.provider) cloudOnly.push(spec);
+    else specs.push(spec);
+  }
+  return { specs, cloudOnly };
+}
+
 /** How long a server's answer (or silence) is trusted before it is asked again. */
 const PROBE_TTL_MS = 30_000;
 const PROBE_TIMEOUT_MS = 1500;
@@ -241,9 +276,14 @@ export async function pickRelayModel(ctx: ExtensionContext, configuredSpec: stri
     }
     return { ...res, down: [] };
   }
-  const sessionKey = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
-  const ranked = rankRelayCandidates(listVisionModels(ctx), ctx.model?.provider, sessionKey);
-  if (ranked.length === 0) return { model: null, reason: "no vision-capable model with auth in models.json", down: [] };
+  const { specs: ranked, cloudOnly } = autoRelayCandidates(ctx);
+  if (ranked.length === 0) {
+    const reason = cloudOnly.length
+      ? `the only models that can see images are on cloud hosts (${cloudOnly.slice(0, 3).join(", ")}${cloudOnly.length > 3 ? ", …" : ""}) — ` +
+        "Auto does not send images there on its own; choose one with /vision to allow it"
+      : "no vision-capable model with auth in models.json";
+    return { model: null, reason, down: [] };
+  }
   const resolved = ranked.map((spec) => ({ spec, res: resolveVisionModel(ctx, spec, { kind: "relay model" }) }));
   // Ask every server at once: one down server must not add its timeout to the next one's.
   const up = await Promise.all(resolved.map(({ res }) => (res.model ? isUp(res.model) : Promise.resolve(false))));

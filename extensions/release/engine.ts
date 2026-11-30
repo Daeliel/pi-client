@@ -28,9 +28,10 @@ async function run(command: string, cwd: string, timeoutMs: number, signal?: Abo
   code: number;
   out: string;
   timedOut: boolean;
+  aborted: boolean;
 }> {
   const r = await runCommand(command, { cwd, timeoutMs, signal, maxOutputBytes: 32 * 1024 * 1024 });
-  return { code: r.code, out: r.out, timedOut: r.timedOut };
+  return { code: r.code, out: r.out, timedOut: r.timedOut, aborted: r.aborted };
 }
 
 function fileExists(cwd: string, rel: string): boolean {
@@ -185,24 +186,32 @@ export async function runReleaseBuild(
   }
 
   const command = substituteFlutter(target.command, flutter);
+  const started = Date.now();
   const r = await run(command, cwd, config.timeoutMs, signal);
 
   const artifactAbs = path.join(cwd, target.artifactPath);
   const artifactExists = fs.existsSync(artifactAbs);
   let artifactSizeBytes: number | undefined;
+  // An artifact left by an earlier build proves nothing about this one.
+  let artifactFresh = false;
   if (artifactExists) {
     try {
-      artifactSizeBytes = fs.statSync(artifactAbs).size;
+      const st = fs.statSync(artifactAbs);
+      artifactSizeBytes = st.size;
+      artifactFresh = st.mtimeMs >= started - 2000;
     } catch {
       /* ignore */
     }
   }
 
-  const ok = r.code === 0 && artifactExists && !r.timedOut;
+  // A cancelled build comes back with exit code 0 and no output: it built nothing.
+  const ok = !r.aborted && r.code === 0 && artifactExists && artifactFresh && !r.timedOut;
   let reason: string | undefined;
-  if (r.timedOut) reason = `build timed out after ${config.timeoutMs}ms`;
+  if (r.aborted) reason = "build cancelled before it finished — nothing was built";
+  else if (r.timedOut) reason = `build timed out after ${config.timeoutMs}ms`;
   else if (r.code !== 0) reason = `build exited ${r.code}`;
   else if (!artifactExists) reason = `build exited 0 but artifact missing: ${target.artifactPath}`;
+  else if (!artifactFresh) reason = `build exited 0 but ${target.artifactPath} was not written by this build (it is older)`;
 
   return {
     ok,

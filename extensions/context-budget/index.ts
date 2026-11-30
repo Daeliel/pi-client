@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { applyBudget, budgetFor, SLACK, type Msg } from "./budget";
 import { compactionFor, reconcileCompaction, type CompactionOverride } from "./settings";
+import { writeFileAtomic } from "../shared/json-config";
 
 /**
  * Keeps every request inside the model's window (see budget.ts), and gives small windows
@@ -13,7 +14,9 @@ const OUTPUT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 export default function (pi: ExtensionAPI) {
   const stubbed = new Set<string>();
-  const outputDir = path.join(os.tmpdir(), "pi-tool-output");
+  // Under the user's own ~/.pi, readable by them only: tool output can hold anything a
+  // command printed (environment, file contents), and the system temp folder is shared.
+  const outputDir = path.join(os.homedir(), ".pi", "tool-output");
   let last: { tokens: number; window: number; capped: number; over: boolean } | null = null;
   let overNotified = false;
 
@@ -21,8 +24,8 @@ export default function (pi: ExtensionAPI) {
     const file = path.join(outputDir, `${toolCallId.replace(/[^\w.-]/g, "_")}.txt`);
     try {
       if (!fs.existsSync(file)) {
-        fs.mkdirSync(outputDir, { recursive: true });
-        fs.writeFileSync(file, text);
+        fs.mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(file, text, { mode: 0o600 });
       }
     } catch {
       /* the note still says what was left out */
@@ -106,8 +109,8 @@ export default function (pi: ExtensionAPI) {
     if (next.mine) written[key] = next.mine;
     else delete written[key];
     try {
-      fs.writeFileSync(settingsFile(), `${JSON.stringify(next.settings, null, 2)}\n`);
-      fs.writeFileSync(recordFile(), `${JSON.stringify({ ...record, written }, null, 2)}\n`);
+      writeFileAtomic(settingsFile(), `${JSON.stringify(next.settings, null, 2)}\n`);
+      writeFileAtomic(recordFile(), `${JSON.stringify({ ...record, written }, null, 2)}\n`);
     } catch {
       return false;
     }

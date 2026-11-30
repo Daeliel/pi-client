@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isExpandAxis, type ExpandAxis } from "./config";
+import { writeFileAtomic } from "../shared/json-config";
 
 /**
  * The ledger is what /expand knows about the project across sessions:
@@ -102,9 +103,7 @@ function isIdea(v: unknown): v is Idea {
 }
 
 export function saveLedger(cwd: string, rel: string, ledger: Ledger): void {
-  const file = path.join(cwd, rel);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(ledger, null, 2)}\n`, "utf8");
+  writeFileAtomic(path.join(cwd, rel), `${JSON.stringify(ledger, null, 2)}\n`);
 }
 
 // ---------- pillars ----------

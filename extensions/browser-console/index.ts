@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { loadConfig, type BrowserConsoleConfig } from "./config";
-import { CdpBrowser, isWebFile, formatReportForConfig, formatNetworkReport, formatStatus, isFailureEntry } from "./cdp";
+import { CdpBrowser, isWebFile, formatReportForConfig, formatNetworkReport, formatStatus, isFailureEntry, urlMatches } from "./cdp";
 import { ensureDebugBrowserRunning, isCdpConnectionError } from "./launch";
 import { BROWSER_CORE, BROWSER_CORE_BLIND } from "./procedure";
 import { isBlind, onEyesChange } from "../shared/eyes";
@@ -15,8 +15,9 @@ import { buildPlaywrightConfigTemplate } from "../scenarios/templates";
 import { capturePageScreenshot, loadVisionImages } from "../scenarios/vision";
 import { presentVisionToSession } from "../shared/vision-relay";
 import { resetGateClaim, tryClaimGate, isGateClaimed, registerGateReset } from "../shared/gate-orchestrator";
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
-import { detectStacks, shouldInjectWebProcedure } from "../shared/stack-detect";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
+import { detectStacks, isUiPath, shouldInjectWebProcedure } from "../shared/stack-detect";
+import { ChangeWindow, inPiDir, newPaths, watchShellRuns } from "../shared/changes";
 import { withGateWorkingMessage } from "../shared/working-status";
 import { registerSkipHandler, skipAwareSignal, skipMark, skippedSince } from "../shared/gate-skip";
 import { syncOwnedTools } from "../shared/tool-activation";
@@ -53,8 +54,7 @@ function failureEntries(browser: CdpBrowser, config: BrowserConsoleConfig): Cons
   return browser.getBuffered(config.includeWarnings);
 }
 
-function ensureMinimalPlaywrightConfig(cwd: string): void {
-  const rel = ".pi/playwright.config.ts";
+function ensureMinimalPlaywrightConfig(cwd: string, rel: string): void {
   const abs = path.join(cwd, rel);
   if (fs.existsSync(abs)) return;
   fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -75,6 +75,38 @@ export default function (pi: ExtensionAPI) {
     return configCache;
   }
 
+  /** Web files changed by any means since the pending ones were settled (the shell included). */
+  const changes = new ChangeWindow();
+
+  watchShellRuns(pi);
+
+  /** This project draws in a browser — or the model just changed a file that does. */
+  function isWebWork(ctx: ExtensionContext): boolean {
+    return shouldInjectWebProcedure(ctx.cwd, changedWebFiles);
+  }
+
+  /**
+   * The attached tab is the app: its address matches `urlMatch` (local addresses by default).
+   * Any other tab — the browser's start page, a site the user has open — is left alone:
+   * never reloaded, and its console says nothing about this project.
+   */
+  function tabIsApp(config: BrowserConsoleConfig): boolean {
+    return urlMatches(browser.targetInfo?.url ?? "", config.urlMatch);
+  }
+
+  /** Where a freshly launched debug browser should open: the configured URL, else the app's dev server. */
+  function launchUrl(ctx: ExtensionContext, config: BrowserConsoleConfig): string | undefined {
+    return config.launchUrl ?? detectStacks(ctx.cwd).playwright?.url;
+  }
+
+  function settle() {
+    changedWebFiles.clear();
+    fixAttempts = 0;
+    repeats.reset();
+    changes.restart();
+    persist();
+  }
+
   function persist() {
     pi.appendEntry<PersistedState>(STATE_TYPE, {
       changedWebFiles: [...changedWebFiles],
@@ -85,10 +117,7 @@ export default function (pi: ExtensionAPI) {
   registerSkipHandler("browser", () => {
     if (changedWebFiles.size === 0) return null;
     const what = `${changedWebFiles.size} changed web file(s)`;
-    changedWebFiles.clear();
-    fixAttempts = 0;
-    repeats.reset();
-    persist();
+    settle();
     return what;
   });
 
@@ -114,7 +143,7 @@ export default function (pi: ExtensionAPI) {
   ): Promise<boolean> {
     if (browser.connected) return true;
     try {
-      await connectWithLaunch(config, undefined, openUrl);
+      await connectWithLaunch(config, undefined, openUrl ?? launchUrl(ctx, config));
       if (ctx.hasUI) {
         ctx.ui.notify(`Browser console: connected to ${browser.targetInfo?.title ?? "tab"}`, "info");
       }
@@ -171,6 +200,9 @@ export default function (pi: ExtensionAPI) {
     const config = cfg(ctx);
     if (!config.enabled) return;
 
+    // Only where there is a web UI to watch: starting Pi in a Python CLI or an API server
+    // must not open a browser window (or wait for one).
+    if (!isWebWork(ctx)) return;
     if (config.autoConnect) {
       await ensureConnect(ctx, config);
     } else if (ctx.hasUI) {
@@ -209,6 +241,8 @@ export default function (pi: ExtensionAPI) {
       changedWebFiles.clear();
       persist();
     }
+    if (changedWebFiles.size === 0) changes.restart(ctx.cwd);
+    else changes.start(ctx.cwd);
     if (!config.enabled) return;
     // Keep Lane B short — scenarios extension owns the A/B decision table when web is relevant.
     if (!shouldInjectWebProcedure(ctx.cwd, changedWebFiles)) return;
@@ -222,8 +256,10 @@ export default function (pi: ExtensionAPI) {
     const config = cfg(ctx);
     if (!config.enabled || !config.checkOnEdit || !isEditTool(event.toolName)) return;
 
-    const p = extractEditPath(event.input);
+    const p = projectEditPath(event.input, ctx.cwd);
     if (!p || !isWebFile(p)) return;
+    // A .js or .ts file is a web file only in a project with a web UI.
+    if (!isUiPath(p) && !detectStacks(ctx.cwd).hasWebUi) return;
 
     if (!changedWebFiles.has(p)) {
       changedWebFiles.add(p);
@@ -236,6 +272,8 @@ export default function (pi: ExtensionAPI) {
       const ok = await ensureConnect(ctx, config);
       if (!ok) return;
     }
+
+    if (!tabIsApp(config)) return; // not the app's tab: nothing to reload or read
 
     try {
       const issues = await browser.checkAfterEdit(config, ctx.signal);
@@ -261,7 +299,15 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_end", async (_event, ctx) => {
     if (playtestOn()) return; // playtest mode: the user is the check
     const config = cfg(ctx);
-    if (!config.enabled || !config.blocking || changedWebFiles.size === 0) return;
+    if (!config.enabled || !config.blocking) return;
+    // Web files changed through the shell are web changes too (in a project with a web UI,
+    // or markup and styles anywhere).
+    const web = detectStacks(ctx.cwd).hasWebUi;
+    const found = changes.changed().filter((f) => !inPiDir(f) && isWebFile(f) && (web || isUiPath(f)));
+    const added = newPaths(ctx.cwd, changedWebFiles, found);
+    for (const f of added) changedWebFiles.add(f);
+    if (added.length > 0) persist();
+    if (changedWebFiles.size === 0) return;
     if (isGateClaimed()) return;
 
     await withGateWorkingMessage(ctx, "Checking browser console — inference idle · /skip to move on", async () => {
@@ -270,6 +316,9 @@ export default function (pi: ExtensionAPI) {
         if (config.autoConnect) await ensureConnect(ctx, config);
         if (!browser.connected) return;
       }
+      // Not the app's tab (the browser's start page, another site): reloading it would
+      // disturb the user and its errors are not this project's.
+      if (!tabIsApp(config)) return;
 
       // Judge the code as it is now: fresh reload with an empty buffer. Errors logged
       // earlier in the turn may already be fixed.
@@ -283,10 +332,7 @@ export default function (pi: ExtensionAPI) {
       const issues = failureEntries(browser, config);
 
       if (issues.length === 0) {
-        changedWebFiles.clear();
-        fixAttempts = 0;
-        repeats.reset();
-        persist();
+        settle();
         return;
       }
 
@@ -303,10 +349,7 @@ export default function (pi: ExtensionAPI) {
           },
           { deliverAs: "nextTurn" },
         );
-        repeats.reset();
-        changedWebFiles.clear();
-        fixAttempts = 0;
-        persist();
+        settle();
         return;
       }
 
@@ -504,9 +547,9 @@ export default function (pi: ExtensionAPI) {
         );
       }
 
-      ensureMinimalPlaywrightConfig(ctx.cwd);
-      await ensurePlaywrightProjectDeps(ctx.cwd);
       const scenariosConfig = loadScenariosConfig(ctx.cwd);
+      ensureMinimalPlaywrightConfig(ctx.cwd, scenariosConfig.playwrightConfig);
+      await ensurePlaywrightProjectDeps(ctx.cwd, scenariosConfig, ctx);
       const outputRel = ".pi/browser-capture.jpg";
       const capture = await capturePageScreenshot(ctx.cwd, scenariosConfig, urlPath, outputRel, signal);
       if (!capture.ok) {

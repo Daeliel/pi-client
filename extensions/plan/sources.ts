@@ -179,7 +179,10 @@ function normalise(text: string): string {
 export function quoteInSource(quote: string, sourceText: string): boolean {
   const hay = normalise(sourceText);
   let at = 0;
-  for (const piece of normalise(quote).split(/\s*(?:\.\.\.|…)\s*/).filter(Boolean)) {
+  const pieces = normalise(quote).split(/\s*(?:\.\.\.|…)\s*/).filter(Boolean);
+  // A quote that is only "…" (or punctuation) quotes nothing.
+  if (!pieces.some((p) => /[\p{L}\p{N}]{2}/u.test(p))) return false;
+  for (const piece of pieces) {
     const i = hay.indexOf(piece, at);
     if (i < 0) return false;
     at = i + piece.length;

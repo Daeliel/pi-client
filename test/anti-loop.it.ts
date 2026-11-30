@@ -23,6 +23,31 @@ describe("anti-loop", () => {
     }
   });
 
+  it("hard-stops a model whose thinking keeps looping, and one whose replies keep running away", async () => {
+    const loop = "I should try another port and restart the dev server again\n".repeat(6);
+    const h = await createHarness({ extensions: [antiLoopExt], files: { "a.js": "a" } });
+    try {
+      h.faux.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage([fauxThinking(loop), fauxText("trying")])));
+      await h.session.prompt("start the app");
+      await h.settle();
+      // 1 original + maxRecoveries (2) steered runs, then the hard stop — not all 8.
+      assert.equal(h.calls(), 3);
+    } finally {
+      h.dispose();
+    }
+
+    const h2 = await createHarness({ extensions: [antiLoopExt] });
+    try {
+      const runaway = "The journey failed. " + "✗ ".repeat(6000);
+      h2.faux.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage(runaway)));
+      await h2.session.prompt("fix the journey");
+      await h2.settle();
+      assert.equal(h2.calls(), 3);
+    } finally {
+      h2.dispose();
+    }
+  });
+
   it("exploring code (many reads that find things) is not called stuck; calls that find nothing are", async () => {
     const files: Record<string, string> = {};
     for (let i = 1; i <= 8; i++) files[`src/m${i}.js`] = `export const m${i} = ${i};`;

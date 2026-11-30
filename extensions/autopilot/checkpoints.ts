@@ -109,7 +109,8 @@ export async function commitCheckpoint(cwd: string, message: string): Promise<Gi
   return commitAll(cwd, message);
 }
 
-const DEFAULT_GITIGNORE = ["node_modules/", "dist/", "build/", ".venv/", "__pycache__/", "*.log", ".pi/test-results/", ""].join("\n");
+// Checkpoints commit everything that is not ignored (`git add -A`): secrets must be.
+const DEFAULT_GITIGNORE = ["node_modules/", "dist/", "build/", ".venv/", "__pycache__/", "*.log", ".pi/test-results/", ".env", ".env.*", "!.env.example", "*.pem", "*.jks", "*.keystore", ".pi/signing/", ""].join("\n");
 
 /** git init + default .gitignore (only if none) + initial commit. */
 export async function initRepo(cwd: string): Promise<GitResult> {

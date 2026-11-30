@@ -202,5 +202,25 @@ ${journey("await page.evaluate(() => window.__game.start());")}`;
     }
     for (const n of ["skip", "skipTutorial", "advanceLevel", "start"]) assert.equal(classifyAppCall(n), "action", n);
   });
+
+  it("a whole spec with no assertion is blocked; reading storage is proof, writing it is not", () => {
+    const empty = `test("opens", async ({ page }) => { await page.goto("/"); /* await expect(page.getByText("Hi")).toBeVisible(); */ });`;
+    const w = scanSpecFileContent("open.spec.ts", empty, { requireAssertion: true });
+    assert.ok(hasBlockingSpecWarnings(w));
+    assert.match(w.map((x) => x.message).join(), /no assertion/);
+    const real = `test("opens", async ({ page }) => { await page.goto("/"); await expect(page.getByText("Hi")).toBeVisible(); });`;
+    assert.deepEqual(scanSpecFileContent("open.spec.ts", real, { requireAssertion: true }), []);
+
+    const reads = `test("saved", async ({ page }) => { await page.getByRole("button", { name: "Save" }).click();
+      const v = await page.evaluate(() => localStorage.getItem("settings")); expect(v).toContain("dark"); });`;
+    assert.ok(!hasBlockingSpecWarnings(scanSpecFileContent("save.spec.ts", reads, { requireAssertion: true })));
+    const writes = `test("saved", async ({ page }) => { await page.evaluate(() => localStorage.setItem("settings", "dark")); expect(1).toBe(1); });`;
+    assert.ok(hasBlockingSpecWarnings(scanSpecFileContent("save.spec.ts", writes, { requireAssertion: true })));
+  });
+
+  it("a write through a locator's evaluate is caught like page.evaluate", () => {
+    const spec = `test("t", async ({ page }) => { await page.locator("#go").evaluate((el) => el.click()); expect(1).toBe(1); });`;
+    assert.ok(hasBlockingSpecWarnings(scanSpecFileContent("l.spec.ts", spec)));
+  });
 });
 

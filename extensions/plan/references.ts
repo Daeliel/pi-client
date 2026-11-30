@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ResearchConfig } from "../research/config";
 import { resolveApiKey } from "../research/config";
+import { blockedUrlReason, readBodyCapped } from "../research/engine";
 
 /**
  * Reference images for a blueprint. Autopilot brings no search account of its own:
@@ -77,12 +78,15 @@ export async function saveReference(
   fs.mkdirSync(dir, { recursive: true });
 
   if (/^https?:\/\//i.test(source)) {
+    const blocked = blockedUrlReason(source);
+    if (blocked) throw new Error(blocked);
     const response = await fetch(source, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) });
     if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`);
     const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     const ext = IMAGE_EXT[type];
     if (!ext) throw new Error(`not a supported image (content-type ${type || "unknown"})`);
-    const buf = Buffer.from(await response.arrayBuffer());
+    // Read no further than the limit: the size is checked while downloading, not after.
+    const buf = await readBodyCapped(response, MAX_IMAGE_BYTES + 1);
     if (buf.length > MAX_IMAGE_BYTES) throw new Error("image is larger than 8 MB");
     const file = path.join(dir, uniqueName(dir, name, ext));
     fs.writeFileSync(file, buf);

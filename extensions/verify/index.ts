@@ -6,7 +6,7 @@ import { allSkippedForMissingTools, isCheckedFile, verify, formatReport, toolcha
 import { BeforeStore } from "./before";
 import { OPERATING_PROCEDURE } from "./procedure";
 import { resetGateClaim, tryClaimGate, registerGateReset } from "../shared/gate-orchestrator";
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { classifyVerifyFailure, formatClassifiedFailure } from "../shared/failure-classify";
 import { detectStacks, formatStackDoctorLines } from "../shared/stack-detect";
 import { withGateWorkingMessage } from "../shared/working-status";
@@ -139,7 +139,7 @@ export default function (pi: ExtensionAPI) {
   // Keep each file as it was before its first edit (the edit has not run yet).
   pi.on("tool_call", async (event, ctx) => {
     if (playtestOn() || !isEditTool(event.toolName)) return;
-    const p = extractEditPath("input" in event ? event.input : undefined);
+    const p = projectEditPath("input" in event ? event.input : undefined, ctx.cwd);
     if (p) before(ctx).capture(p);
   });
 
@@ -147,7 +147,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     if (playtestOn()) return; // playtest mode: the user is the check
     if (!isEditTool(event.toolName)) return;
-    const p = extractEditPath(event.input);
+    const p = projectEditPath(event.input, ctx.cwd);
     if (p && !changedFiles.has(p)) {
       changedFiles.add(p);
       persist();

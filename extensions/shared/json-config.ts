@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 /**
  * Reading pi-client JSON config files without silent failure.
@@ -22,6 +23,30 @@ function state(): ErrorState {
   const g = globalThis as typeof globalThis & { [STATE_KEY]?: ErrorState };
   if (!g[STATE_KEY]) g[STATE_KEY] = { failing: new Map(), reported: new Set() };
   return g[STATE_KEY];
+}
+
+/**
+ * Write a file so that a crash or a full disk mid-write leaves the old file, not half a
+ * new one: state files (an autopilot run, Pi's settings.json) read as "broken" lose the state.
+ * `mode` restricts who may read it (0o600 for a file holding a key).
+ */
+export function writeFileAtomic(file: string, text: string, mode?: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text, mode === undefined ? "utf8" : { encoding: "utf8", mode });
+    fs.renameSync(tmp, file);
+    if (mode !== undefined) {
+      try {
+        fs.chmodSync(file, mode);
+      } catch {
+        /* a file system without modes (Windows) */
+      }
+    }
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** Parse a JSON object config file. Missing file → null. Broken file → null, and remembered. */

@@ -132,10 +132,10 @@ and the plan is mostly additions — the model is *designing*, and the walkthrou
 user's eye. A ten-page doc yields 120 points and few additions — the model must be
 *faithful*, and every addition deserves a second look. The report states the ratio.
 
-**Change tracking.** On every plan touch (session start with a plan, `blueprint_check`,
-autopilot step), source fingerprints are compared. A changed source is re-split; points that
-changed, appeared or vanished are listed, and every item and moment that serves them is
-flagged `· review: source changed (S-07)` until the model (or user) confirms or adapts it.
+**Change tracking.** When the plan is checked (`blueprint_check`, starting autopilot), source
+fingerprints are compared. A changed source is reported with the points whose quotes are no
+longer in it; the model re-reads it, updates the points and what serves them, and registers
+the new version. (Not built: checking at session start, and `· review:` flags on items.)
 
 ---
 

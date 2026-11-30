@@ -47,7 +47,7 @@ import { isBlind } from "../shared/eyes";
 import { loadConfig as loadScenariosConfig } from "../scenarios/config";
 import { capturePageScreenshot, loadVisionImages, type VisionImageContent } from "../scenarios/vision";
 import { isGateClaimed, resetGateClaim, tryClaimGate, registerGateReset } from "../shared/gate-orchestrator";
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { registerOnceModifier } from "../shared/once";
 import { detectStacks, isWebPath } from "../shared/stack-detect";
 import { withGateWorkingMessage } from "../shared/working-status";
@@ -55,6 +55,7 @@ import { syncOwnedTools } from "../shared/tool-activation";
 import { playtestOn } from "../shared/playtest";
 import { autopilotRunning } from "../plan/marks";
 import { loadConfig as loadPlanConfig } from "../plan/config";
+import { ChangeWindow, newPaths, watchShellRuns } from "../shared/changes";
 
 const STATE_TYPE = "foundation-polish-state";
 const WIDGET_KEY = "polish";
@@ -120,6 +121,10 @@ export default function (pi: ExtensionAPI) {
   const changedUiFiles = new Set<string>();
   let inventory: Inventory = emptyInventory();
   let task: TaskState | null = null;
+  /** UI files changed by any means since the pending ones were settled (the shell included). */
+  const changes = new ChangeWindow();
+
+  watchShellRuns(pi);
 
   // /once <level> <prompt> — armed here, consumed by the next before_agent_start.
   for (const level of POLISH_LEVELS) {
@@ -304,6 +309,8 @@ export default function (pi: ExtensionAPI) {
       setStatus(ctx);
       return;
     }
+    if (changedUiFiles.size === 0) changes.restart(ctx.cwd);
+    else changes.start(ctx.cwd);
     reloadInventory(ctx);
 
     const isNewTask = newUserPrompt || task === null;
@@ -365,7 +372,7 @@ export default function (pi: ExtensionAPI) {
     if (!config.enabled) return;
 
     if (isEditTool(event.toolName)) {
-      const p = extractEditPath(event.input);
+      const p = projectEditPath(event.input, ctx.cwd);
       if (!p || event.isError) return;
       editSerial += 1;
       if (!isPolishableUiFile(p)) return;
@@ -422,7 +429,14 @@ export default function (pi: ExtensionAPI) {
         changedUiFiles.clear();
         persist();
       }
+      changes.restart(ctx.cwd);
       return;
+    }
+    const elsewhere = newPaths(ctx.cwd, changedUiFiles, changes.changed().filter(isPolishableUiFile));
+    for (const f of elsewhere) changedUiFiles.add(f);
+    if (elsewhere.length > 0) {
+      editSerial += 1;
+      persist();
     }
     if (changedUiFiles.size === 0) return;
     if (isGateClaimed()) return; // verify/scenarios/QA is red or waiting — not our turn
@@ -498,6 +512,7 @@ export default function (pi: ExtensionAPI) {
 
   function finishTask(ctx: ExtensionContext, report: boolean) {
     changedUiFiles.clear();
+    changes.restart();
     persist();
     if (task) task.activeSurface = null;
     clearPassDisplay(ctx);

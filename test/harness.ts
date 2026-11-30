@@ -28,6 +28,15 @@ import {
 
 export { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall };
 
+// Credentials in the environment (a cloud key, AWS keys, a GitHub token) make Pi list that
+// provider's models as available, so a test's outcome would depend on the machine it runs on.
+// Tests only ever talk to the faux provider: drop them for this process.
+for (const name of Object.keys(process.env)) {
+  if (/(_API_KEY|_ACCESS_KEY|_ACCESS_KEY_ID|_SESSION_TOKEN|_OAUTH_TOKEN|_AUTH_TOKEN)$|^(AWS_PROFILE|AWS_BEARER_TOKEN_BEDROCK|GOOGLE_APPLICATION_CREDENTIALS|GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)$/.test(name)) {
+    delete process.env[name];
+  }
+}
+
 interface SeenContext {
   messages?: readonly unknown[];
   systemPrompt?: string;

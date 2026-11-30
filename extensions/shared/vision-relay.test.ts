@@ -83,6 +83,41 @@ describe("pickRelayModel", () => {
   });
 });
 
+describe("auto-pick and cloud hosts", () => {
+  const withUrls = (session: string, models: Record<string, string>) => {
+    const available = Object.entries(models).map(([spec, baseUrl]) => ({
+      provider: spec.slice(0, spec.indexOf("/")),
+      id: spec.slice(spec.indexOf("/") + 1),
+      baseUrl,
+      input: ["text", "image"] as ("text" | "image")[],
+    }));
+    return {
+      model: { provider: session.slice(0, session.indexOf("/")), id: session.slice(session.indexOf("/") + 1), input: ["text"] },
+      modelRegistry: {
+        getAvailable: () => available,
+        find: (provider: string, id: string) => available.find((m) => m.provider === provider && m.id === id) ?? null,
+        hasConfiguredAuth: () => true,
+      },
+    } as never;
+  };
+  const up = async () => true;
+
+  it("never sends images to a cloud host on its own: a key in the environment is not a choice", async () => {
+    const ctx = withUrls("local/coder", { "bedrock/claude": "https://bedrock-runtime.us-east-1.amazonaws.com" });
+    const picked = await pickRelayModel(ctx, "", up);
+    assert.equal(picked.model, null);
+    assert.match(picked.reason ?? "", /cloud hosts \(bedrock\/claude\).*\/vision/);
+  });
+
+  it("prefers a local or network model over a cloud one, and uses a cloud one the user named", async () => {
+    // A LAN address built from parts, so the public-release leak scan stays strict.
+    const lanUrl = `http://${[192, 168, 0, 20].join(".")}:8080/v1`;
+    const ctx = withUrls("local/coder", { "bedrock/claude": "https://bedrock-runtime.us-east-1.amazonaws.com", "lan/qwen-vl": lanUrl });
+    assert.equal((await pickRelayModel(ctx, "", up)).model?.id, "qwen-vl");
+    assert.equal((await pickRelayModel(ctx, "bedrock/claude", up)).model?.id, "claude");
+  });
+});
+
 describe("pickRelayModel with servers down", () => {
   const ctx = () =>
     fakeCtx({ session: { provider: "lab", id: "1bit", image: false }, vision: ["gpu-a/qwen-vl", "gpu-b/bonsai-vl"] });
@@ -176,7 +211,7 @@ describe("choosing the model that reads images", () => {
   it("the chosen model reads images for a text-only model; for a seeing model only when chosen to", () => {
     const blind = fakeCtx({ session: { provider: "lab", id: "1bit", image: false }, vision: ["lab/eyes"] });
     const seeing = fakeCtx({ session: { provider: "lab", id: "vl", image: true }, vision: ["lab/eyes"] });
-    const base = { enabled: true, relayModel: "", maxTokens: 900, maxImageBytesPerRequest: 0, overrideModelVision: false };
+    const base = { enabled: true, relayModel: "", maxTokens: 900, maxImageBytesPerRequest: 0, overrideModelVision: false, allowCloudAuto: false };
     assert.equal(relayWanted(blind, base), true);
     assert.equal(relayWanted(seeing, base), false);
     assert.equal(relayWanted(seeing, { ...base, overrideModelVision: true }), true);

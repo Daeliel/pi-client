@@ -26,41 +26,58 @@ function kindFromFilename(filename: string): ScenarioDefinition["kind"] | null {
   return null;
 }
 
-/** Scan scenariosDir for runnable test files not managed by define_scenarios alone. */
+/** Folders under the scenarios dir that hold no specs: helpers, saved screenshots, dependencies. */
+const SKIP_DIRS = new Set(["helpers", "output", "node_modules", "test-results"]);
+
+/**
+ * Scan scenariosDir — subfolders too — for runnable test files not managed by define_scenarios
+ * alone. A spec in a subfolder is a spec: it used to count for the journey check (which looked
+ * in subfolders) while never being run (discovery did not).
+ */
 export function discoverScenariosFromDisk(cwd: string, config: ScenariosConfig): ScenarioDefinition[] {
   const dir = path.join(cwd, config.scenariosDir);
   if (!fs.existsSync(dir)) return [];
 
   const found: ScenarioDefinition[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    if (SKIP_FILES.has(entry.name)) continue;
-
-    const kind = kindFromFilename(entry.name);
-    if (!kind) continue;
-
-    const testFile = path.join(config.scenariosDir, entry.name).replace(/\\/g, "/");
-    const abs = path.join(cwd, testFile);
-    let title = `Discovered: ${idFromFilename(entry.name)}`;
-    let steps = "Auto-discovered from disk — see test file for steps.";
-
+  const visit = (folder: string, prefix: string) => {
+    let entries: fs.Dirent[];
     try {
-      const content = fs.readFileSync(abs, "utf8");
-      if (kind === "web") {
-        title = titleFromSpec(content, title);
-      }
+      entries = fs.readdirSync(folder, { withFileTypes: true });
     } catch {
-      // keep defaults
+      return;
     }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) visit(path.join(folder, entry.name), `${prefix}${entry.name}/`);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (SKIP_FILES.has(entry.name)) continue;
 
-    found.push({
-      id: idFromFilename(entry.name),
-      title,
-      steps,
-      testFile,
-      kind,
-    });
-  }
+      const kind = kindFromFilename(entry.name);
+      if (!kind) continue;
+
+      const testFile = path.join(config.scenariosDir, prefix, entry.name).replace(/\\/g, "/");
+      const abs = path.join(cwd, testFile);
+      // Top-level specs keep the id they always had; nested ones carry their folder, so
+      // a/login.spec.ts and b/login.spec.ts are two scenarios.
+      const id = idFromFilename(`${prefix}${entry.name}`);
+      let title = `Discovered: ${id}`;
+      const steps = "Auto-discovered from disk — see test file for steps.";
+
+      try {
+        const content = fs.readFileSync(abs, "utf8");
+        if (kind === "web") {
+          title = titleFromSpec(content, title);
+        }
+      } catch {
+        // keep defaults
+      }
+
+      found.push({ id, title, steps, testFile, kind });
+    }
+  };
+  visit(dir, "");
 
   return found.sort((a, b) => a.id.localeCompare(b.id));
 }

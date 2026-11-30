@@ -49,15 +49,20 @@ import { loadConfig as loadScenariosConfig, persistResultBar } from "../scenario
 import { findJourneySpecs } from "../scenarios/spec-audit";
 import { loadVisionImages } from "../scenarios/vision";
 import { presentVisionToSession } from "../shared/vision-relay";
-import { extractEditPath, isEditTool } from "../shared/edit-tools";
+import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { isGateClaimed, registerGateReset, tryClaimGate } from "../shared/gate-orchestrator";
 import { turnOffPlaytest } from "../shared/playtest";
 import { syncOwnedTools } from "../shared/tool-activation";
 import { withGateWorkingMessage } from "../shared/working-status";
+import { ChangeWindow, inPiDir, watchShellRuns } from "../shared/changes";
+import { isCodePath } from "../shared/edit-tools";
+import type { ProofResult } from "./evidence";
+import { writeFileAtomic } from "../shared/json-config";
 
 const TOOLS = ["start_autopilot", "defer_items", "finish_autopilot"];
 
-const RUN_FILE = ".pi/blueprint/run.json";
+/** Times a done item may fail its re-check and be reopened before it is blocked as unstable. */
+const MAX_REOPENS = 2;
 
 /** Items in a row blocked for no progress before the run pauses. */
 const STALLED_ITEMS_BEFORE_PAUSE = 3;
@@ -90,6 +95,8 @@ interface RunState {
   stopReason?: string;
   /** Product bar: the one playtest turn before finishing has been asked for. */
   playtested?: boolean;
+  /** Item id → times it was done and then failed the re-check at the end. */
+  reopens?: Record<string, number>;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -108,6 +115,10 @@ export default function (pi: ExtensionAPI) {
    * an abort that leaves pi idle (no continuation started) is the user's Esc.
    */
   let abortPending = false;
+  /** What changed since the last brief by any means — the shell included. */
+  const changes = new ChangeWindow();
+
+  watchShellRuns(pi);
 
   function cfg(ctx: ExtensionContext): AutopilotConfig {
     if (!configCache) configCache = loadConfig(ctx.cwd);
@@ -131,9 +142,27 @@ export default function (pi: ExtensionAPI) {
 
   // ---------- run state on disk ----------
 
+  /** Beside the blueprint, wherever the plan config puts it (plan/marks.ts reads it there). */
+  function runFile(cwd: string): string {
+    return path.resolve(cwd, path.dirname(loadPlanConfig(cwd).blueprintPath), "run.json");
+  }
+
+  /** The brief (or nudge) goes out now: progress is counted from here. */
+  function markBrief(ctx: ExtensionContext) {
+    editsAtBrief = editSerial;
+    changes.restart(ctx.cwd);
+  }
+
+  /** Work on the item since the last brief — with an edit tool, or any other way. */
+  function workedSinceBrief(ctx: ExtensionContext): boolean {
+    if (editSerial !== editsAtBrief) return true;
+    const specs = `${loadScenariosConfig(ctx.cwd).scenariosDir.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+    return changes.changed().some((f) => isCodePath(f) && (!inPiDir(f) || f.startsWith(specs)));
+  }
+
   function loadRun(cwd: string): RunState | null {
     try {
-      const abs = path.join(cwd, RUN_FILE);
+      const abs = runFile(cwd);
       if (!fs.existsSync(abs)) return null;
       return JSON.parse(fs.readFileSync(abs, "utf8")) as RunState;
     } catch {
@@ -143,9 +172,7 @@ export default function (pi: ExtensionAPI) {
 
   function saveRun(ctx: ExtensionContext) {
     if (!run) return;
-    const abs = path.join(ctx.cwd, RUN_FILE);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, `${JSON.stringify(run, null, 2)}\n`, "utf8");
+    writeFileAtomic(runFile(ctx.cwd), `${JSON.stringify(run, null, 2)}\n`);
   }
 
   function usedMinutes(): number {
@@ -284,7 +311,7 @@ export default function (pi: ExtensionAPI) {
       startedBefore: opts.startedBefore,
       context: planContext(ctx, item, text),
     });
-    editsAtBrief = editSerial;
+    markBrief(ctx);
     if (refs.length === 0) {
       pi.sendUserMessage(brief, { deliverAs: "followUp" });
       return;
@@ -535,11 +562,12 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_result", async (event, ctx) => {
     if (!isEditTool(event.toolName) || event.isError) return;
-    const p = extractEditPath(event.input);
+    const p = projectEditPath(event.input, ctx.cwd);
     if (!p) return;
     // Notes in the blueprint (assumptions, references) are not progress on the item.
-    const rel = path.relative(ctx.cwd, path.resolve(ctx.cwd, p)).replace(/\\/g, "/");
-    if (rel.startsWith(".pi/blueprint/")) return;
+    const planDir = path.resolve(ctx.cwd, path.dirname(planPaths(ctx).blueprintPath));
+    const rel = path.relative(planDir, path.resolve(ctx.cwd, p));
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) return;
     editSerial += 1;
   });
 
@@ -568,15 +596,26 @@ export default function (pi: ExtensionAPI) {
         } else {
           // Prove even when no edit tool ran: files changed through bash, or work an earlier
           // item already did, count as soon as the evidence passes.
-          const edited = editSerial !== editsAtBrief;
+          const edited = workedSinceBrief(ctx);
           status.step(`proving ${item.id}`);
           const proof = await proveItem(ctx.cwd, item, ctx.signal, (t) => status.step(t));
           if (ctx.signal?.aborted) return;
-          if (!edited && !proof.ok) {
+          // Safety ceiling: one item that has run the whole budget and half again is not
+          // going to land. Block it; the budget check below then stops the run cleanly.
+          const overCeiling = r.budgetMinutes !== null && usedMinutes() > r.budgetMinutes * config.budgetCeiling;
+          if (!proof.ok && !proof.manual && overCeiling) {
+            r.stalls = 0;
+            mark(ctx, item.id, "!", `ran past the time budget (${formatMinutes(usedMinutes())} of ${formatMinutes(r.budgetMinutes!)})`);
+            await checkpoint(ctx, item, true);
+            r.current = null;
+            r.finished += 1;
+            notify(ctx, `Autopilot: ${item.id} blocked — it ran past ${config.budgetCeiling}× the time budget without its evidence passing.`, "warning");
+          } else if (!edited && !proof.ok) {
             r.stalls += 1;
             if (r.stalls < config.stallStops) {
               saveRun(ctx);
               if (!tryClaimGate("autopilot")) return;
+              markBrief(ctx);
               pi.sendUserMessage(buildStallNudge(item, r.stalls, config.stallStops, proof.manual ? null : proof.report), { deliverAs: "followUp" });
               return;
             }
@@ -624,7 +663,7 @@ export default function (pi: ExtensionAPI) {
             } else {
               saveRun(ctx);
               if (!tryClaimGate("autopilot")) return;
-              editsAtBrief = editSerial;
+              markBrief(ctx);
               pi.sendUserMessage(buildRetry(item, proof.report, attempt + 1, config.itemAttempts), { deliverAs: "followUp" });
               return;
             }
@@ -642,7 +681,7 @@ export default function (pi: ExtensionAPI) {
         markAsked(ctx.cwd, planConfig, momentCheck.moment.id);
         saveRun(ctx);
         if (!tryClaimGate("autopilot")) return;
-        editsAtBrief = editSerial;
+        markBrief(ctx);
         pi.sendUserMessage(buildMomentCheckPrompt(momentCheck.moment, momentCheck.items, momentCheck.exp, momentCheck.points, isBlind(ctx)), { deliverAs: "followUp" });
         return;
       }
@@ -655,11 +694,26 @@ export default function (pi: ExtensionAPI) {
         if (next) {
           finishRequested = false; // claimed done with items open: continue below
         } else {
+          // Every item proven by the verify suite shares one run of it.
+          let suite: ProofResult | undefined;
           for (const done of inScope(state.items, r.scope).filter((i) => i.mark === "x")) {
             status.step(`re-checking ${done.id}`);
-            const again = await proveItem(ctx.cwd, done, ctx.signal);
+            const bySuite = /^verify$/i.test(done.proves.trim());
+            const again = bySuite && suite ? suite : await proveItem(ctx.cwd, done, ctx.signal);
             if (ctx.signal?.aborted) return;
-            if (!again.ok && !again.manual) mark(ctx, done.id, " ");
+            if (bySuite) suite = again;
+            if (again.ok || again.manual) continue;
+            // An item that keeps passing when built and failing at the end is unstable (a
+            // flaky spec, an item another one breaks): reopening it for ever never ends the run.
+            r.reopens = r.reopens ?? {};
+            const times = (r.reopens[done.id] ?? 0) + 1;
+            r.reopens[done.id] = times;
+            if (times > MAX_REOPENS) {
+              mark(ctx, done.id, "!", `passed when built but failed the final re-check ${times} times — unstable evidence`);
+              notify(ctx, `Autopilot: ${done.id} blocked — its evidence passed when built but failed the final re-check ${times} times.`, "warning");
+            } else {
+              mark(ctx, done.id, " ");
+            }
           }
           state = reconcile(ctx)!;
           next = pickNext(state.items);
@@ -669,7 +723,7 @@ export default function (pi: ExtensionAPI) {
               r.playtested = true;
               saveRun(ctx);
               if (!tryClaimGate("autopilot")) return;
-              editsAtBrief = editSerial;
+              markBrief(ctx);
               const journeys = findJourneySpecs(ctx.cwd, loadScenariosConfig(ctx.cwd));
               pi.sendUserMessage(buildPlaytest(journeys, pi.getActiveTools().includes("play")), { deliverAs: "followUp" });
               return;
@@ -692,7 +746,7 @@ export default function (pi: ExtensionAPI) {
         r.replanAt = finished;
         saveRun(ctx);
         if (!tryClaimGate("autopilot")) return;
-        editsAtBrief = editSerial;
+        markBrief(ctx);
         pi.sendUserMessage(buildReplan(r.budgetMinutes! - used, open), { deliverAs: "followUp" });
         return;
       }
@@ -779,7 +833,7 @@ export default function (pi: ExtensionAPI) {
         context: planContext(ctx, item, state.text),
         startedBefore: outcome.startedBefore,
       });
-      editsAtBrief = editSerial;
+      markBrief(ctx);
       const text = `${outcome.note}\n\n${brief}`;
       if (refs.length === 0) return { content: [{ type: "text", text }], details: { started: true } };
       const { images, paths } = await loadVisionImages(refs, loadScenariosConfig(ctx.cwd));

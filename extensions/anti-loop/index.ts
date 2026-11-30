@@ -23,6 +23,7 @@ import {
 } from "./detect";
 import { ANTI_LOOP_PROCEDURE } from "./procedure";
 import { CHECK_EVERY, cutRunaway, runawayKind } from "./runaway";
+import { deepResearchOn } from "../shared/deep-research";
 import {
   isEditTool,
   lastRecoveryUsesUserHelp,
@@ -34,6 +35,9 @@ import {
   withUserHelpNote,
   type RecoveryKind,
 } from "./user-help";
+
+/** Tools that update what the user sees and do no work (the status line, the playtest hand-over). */
+const DISPLAY_TOOLS = new Set(["status", "hand_over"]);
 
 export default function (pi: ExtensionAPI) {
   let configCache: AntiLoopConfig | null = null;
@@ -81,12 +85,16 @@ export default function (pi: ExtensionAPI) {
     return configCache;
   }
 
-  /** Reset per-turn counters. Does not clear hardStopped or user-help. */
+  /**
+   * Reset per-run counters. Does not clear hardStopped or user-help — nor the recovery budget:
+   * a recovery steer starts a new run, and resetting there let a model that loops in its
+   * thinking (or runs away) be recovered forever. The budget starts over when the user speaks,
+   * when an edit lands, or when the whole chain of runs has settled.
+   */
   function resetTurnCounters() {
     callsSinceEdit.clear();
     lastResult.clear();
     maxRepeatSinceEdit = 0;
-    recoveries = 0;
     steeredThisTurn = false;
     thinkingLoopFired = false;
     runawayCheckedAt = 0;
@@ -98,6 +106,7 @@ export default function (pi: ExtensionAPI) {
 
   function clearHardStop() {
     hardStopped = false;
+    recoveries = 0;
     resetTurnCounters();
   }
 
@@ -194,7 +203,11 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async () => {
     const next = afterAbort;
     afterAbort = null;
-    if (!next || hardStopped || next.epoch !== recoveryEpoch) return;
+    if (!next || hardStopped || next.epoch !== recoveryEpoch) {
+      // Nothing follows: this chain of runs is over, and so is its recovery budget.
+      if (!hardStopped && !compactWhenSettled) recoveries = 0;
+      return;
+    }
     pi.sendUserMessage(next.text);
   });
 
@@ -291,6 +304,10 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
+    // The user is steering: whatever was thrashing gets a fresh recovery budget.
+    const wasStuck = runLooksStuck();
+    recoveries = 0;
+
     if (!userHelpEnabled(ctx)) return;
 
     if (userHelpActive && userHelpSawEdit) {
@@ -312,7 +329,7 @@ export default function (pi: ExtensionAPI) {
     // goes through untouched. Only when this run is visibly thrashing does it become
     // user-help: stop the stream and send the user's message, with the user-help note on
     // it, as a fresh prompt once the aborted run settles.
-    if (!ctx.isIdle() && runLooksStuck()) {
+    if (!ctx.isIdle() && wasStuck) {
       armUserHelp();
       abortThenSend(ctx, withUserHelpNote(event.text));
       return { action: "handled" as const };
@@ -445,7 +462,8 @@ export default function (pi: ExtensionAPI) {
         uniqueFingerprints: uniqueFingerprints.size,
         fruitlessCalls,
         editCount,
-        threshold: config.churnNotifyAfterUniqueTools,
+        // Deep research reads for a long time without edits by design; empty results still count.
+        threshold: deepResearchOn() ? 0 : config.churnNotifyAfterUniqueTools,
         fruitlessThreshold: config.churnNotifyAfterFruitless,
         alreadyNotified: churnNotifiedThisTurn,
         userHelpActive,
@@ -473,6 +491,9 @@ export default function (pi: ExtensionAPI) {
         reason: "ANTI-LOOP hard stop is active. Wait for the user or start a new prompt.",
       };
     }
+
+    // Tools that only tell the user something are not work: repeating one is not a loop.
+    if (DISPLAY_TOOLS.has(event.toolName)) return;
 
     const input = "input" in event ? event.input : undefined;
     const fp = toolFingerprint(event.toolName, input);
@@ -518,7 +539,7 @@ export default function (pi: ExtensionAPI) {
   // count, so writing the same content again and again is still caught.
   pi.on("tool_result", async (event, ctx) => {
     const config = cfg(ctx);
-    if (!config.enabled || hardStopped) return;
+    if (!config.enabled || hardStopped || DISPLAY_TOOLS.has(event.toolName)) return;
     if (!isEditTool(event.toolName)) {
       // A loop is the same call coming back with the same result. A screenshot taken again,
       // or a flaky test run, brings back something new: that call's count starts over.

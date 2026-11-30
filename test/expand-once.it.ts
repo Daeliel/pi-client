@@ -75,6 +75,42 @@ describe("expand build → fit check", () => {
   });
 });
 
+describe("expand build without an edit tool", () => {
+  it("a build that changes nothing is not marked done", async () => {
+    const h = await createHarness({ extensions: [expandExt] });
+    try {
+      writeLedger(h.cwd);
+      h.faux.setResponses([reply("I will think about it."), reply("unused")]);
+      await h.session.prompt("/expand build 1");
+      await h.settle();
+      assert.equal(ideaStatus(h.cwd), "building");
+      assert.equal(h.faux.getPendingResponseCount(), 1);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a build done through the shell is a build: it gets its fit check", async () => {
+    const h = await createHarness({ extensions: [expandExt], files: { "weapons.js": "export const weapons = [];\n" } });
+    try {
+      writeLedger(h.cwd);
+      h.faux.setResponses([
+        call("bash", { command: "echo \"export const weapons = ['bow'];\" > weapons.js" }),
+        reply("built"),
+        call("expand_fit", { idea: 1, findings: [] }),
+        reply("fits"),
+        reply("unused"),
+      ]);
+      await h.session.prompt("/expand build 1");
+      await h.settle();
+      assert.ok(h.userMessages().some((m) => m.startsWith("Fit check 1/1")), h.userMessages().join("\n---\n"));
+      assert.equal(ideaStatus(h.cwd), "done");
+    } finally {
+      h.dispose();
+    }
+  });
+});
+
 describe("/once", () => {
   it("applies a polish level to one prompt only", async () => {
     const h = await createHarness({

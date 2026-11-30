@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 /**
  * Which tool calls count as file edits, and which edited files count as code.
@@ -37,6 +38,18 @@ export function extractEditPath(input: unknown): string | null {
     if (typeof v === "string" && v.length > 0) return normalizeToolPath(v);
   }
   return null;
+}
+
+/**
+ * The edited file when it is in the project — what the gates check. A file outside it (Pi's
+ * own settings in ~/.pi, another repo) is not a change to this project: proving it would
+ * mean inventing specs for screens it has nothing to do with.
+ */
+export function projectEditPath(input: unknown, cwd: string): string | null {
+  const p = extractEditPath(input);
+  if (!p) return null;
+  const rel = path.relative(cwd, path.resolve(cwd, p));
+  return rel === "" || rel.startsWith("..") || path.isAbsolute(rel) ? null : p;
 }
 
 /** Prose, notes and binary assets: editing these never needs acceptance proof. */

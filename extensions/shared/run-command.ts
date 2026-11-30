@@ -18,6 +18,17 @@ export interface RunOptions {
 }
 
 /**
+ * One argument, quoted for the shell runCommand uses. File names are part of a command line
+ * the shell reads: on a POSIX shell a `$`, a backtick or a `!` inside double quotes is still
+ * expanded (`routes/$userId.tsx` became `routes/.tsx`), so single quotes are used there.
+ * cmd.exe has no single quotes; a Windows path cannot contain a double quote.
+ */
+export function shellQuote(arg: string, platform: string = process.platform): string {
+  if (platform === "win32") return `"${arg.replace(/"/g, '\\"')}"`;
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
  * Kill a shell command and everything it started. Killing only the shell (what
  * exec's timeout/signal do) leaves `node`, `playwright`, `pytest` … running on Windows,
  * holding files and CPU long after the user pressed Esc or /skip.

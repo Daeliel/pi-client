@@ -60,6 +60,8 @@ export function pickPageTarget(pages: PageTarget[], patterns: string[]): PageTar
   const pageTabs = pages.filter((p) => p.webSocketDebuggerUrl);
   if (pageTabs.length === 0) return null;
   if (patterns.length === 0) return pageTabs[0];
+  // The app's tab when there is one. Otherwise the first tab is attached so it can be
+  // navigated to the app — but it is not reloaded or judged until it shows it (index.ts).
   const matched = pageTabs.find((p) => urlMatches(p.url, patterns));
   return matched ?? pageTabs[0];
 }

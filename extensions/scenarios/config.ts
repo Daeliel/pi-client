@@ -107,6 +107,11 @@ export interface ScenariosConfig {
   autoDiscoverScenarios: boolean;
   /** Fail run_scenarios when a passing web spec matches weak/forbidden patterns (DOM scroll, canvas-only assert). */
   failOnWeakSpec: boolean;
+  /**
+   * Adding @playwright/test to the project's package.json when web specs need it:
+   * "ask" (default) asks first and remembers a no, "always" installs, "never" leaves it to the user.
+   */
+  installPlaywright: "ask" | "always" | "never";
   /** Set at runtime, never from a file: the model cannot see images and nothing describes them (shared/eyes.ts). */
   modelBlind?: boolean;
   /** Max images attached per vision message (context bloat cap). */
@@ -140,6 +145,7 @@ export const DEFAULT_CONFIG: ScenariosConfig = {
   visionOnPass: true,
   autoDiscoverScenarios: true,
   failOnWeakSpec: true,
+  installPlaywright: "ask",
   maxScreenshotsPerRun: 4,
   playMaxSteps: 40,
   maxImageWidth: 1280,
@@ -168,7 +174,9 @@ export const DEFAULT_CONFIG: ScenariosConfig = {
   },
   api: {
     enabled: true,
-    command: "{py} -m pytest {files} -q",
+    // importlib: a spec named `health-check.test.py` is not an importable module name, and
+    // pytest's default import mode fails on it before any test runs.
+    command: "{py} -m pytest {files} -q --import-mode=importlib",
     probe: "{py} -m pytest --version",
   },
   script: {
@@ -239,6 +247,7 @@ export function loadConfig(cwd: string): ScenariosConfig {
   if (!isResultBar(cfg.bar)) cfg.bar = DEFAULT_CONFIG.bar;
   if (!isLightLevel(cfg.light)) cfg.light = DEFAULT_CONFIG.light;
   if (!Number.isInteger(cfg.askUserAfter) || cfg.askUserAfter < 0) cfg.askUserAfter = DEFAULT_CONFIG.askUserAfter;
+  if (!["ask", "always", "never"].includes(cfg.installPlaywright)) cfg.installPlaywright = DEFAULT_CONFIG.installPlaywright;
   return cfg;
 }
 
@@ -294,7 +303,7 @@ export function persistResultBar(cwd: string, bar: ResultBar): string {
 /** Save one top-level setting to the project (default) or user config. */
 export function persistScenariosSetting(
   cwd: string,
-  patch: Partial<Pick<ScenariosConfig, "light" | "askUserAfter">>,
+  patch: Partial<Pick<ScenariosConfig, "light" | "askUserAfter" | "installPlaywright">>,
   scope: QaShotPersistScope = "project",
 ): string {
   const target = scope === "user" ? userScenariosConfigPath() : projectScenariosConfigPath(cwd);

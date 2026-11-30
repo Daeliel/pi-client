@@ -91,11 +91,13 @@ export function pickStandard(
   changedFiles: Iterable<string>,
   focusFiles: Iterable<string>,
   read: (testFile: string) => string = (f) => readSpec(cwd, f),
+  scenariosDir = ".pi/scenarios",
 ): StandardPick {
+  const specDir = `${scenariosDir.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase()}/`;
   const focus = new Set([...focusFiles].map((f) => relKey(cwd, f)));
   const specKeys = new Set(specs.map((s) => relKey(cwd, s.testFile)));
   const changed = [...new Set([...changedFiles].map((f) => relKey(cwd, f)))].filter(
-    (f) => isCodePath(f) && !specKeys.has(f) && !f.includes("/.pi/scenarios/") && !f.startsWith(".pi/scenarios/"),
+    (f) => isCodePath(f) && !specKeys.has(f) && !f.includes(`/${specDir}`) && !f.startsWith(specDir),
   );
   const claimed = new Set<string>();
   const run: ScenarioDefinition[] = [];

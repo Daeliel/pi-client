@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { writeFileAtomic } from "../shared/json-config";
 
 /**
  * The project as it was before the model's change: each file it touched, kept before the
@@ -23,8 +24,11 @@ interface Manifest {
   originals: Record<string, Original>;
   /** Files whose original could not be kept (too big, unreadable). */
   unknown: string[];
-  /** The repository around the project at t0, and the files that were already changed then. */
-  repo: { top: string; dirty: string[] } | null;
+  /**
+   * The repository around the project at t0, and the files that were already changed then.
+   * `gone`: the dirty ones that were already deleted at t0 (not deleted by this change).
+   */
+  repo: { top: string; dirty: string[]; gone?: string[] } | null;
 }
 
 interface Journal {
@@ -85,7 +89,7 @@ export class BeforeStore {
     // Working copies, never part of the project: kept out of git status and checkpoint commits.
     const ignore = path.join(dir, ".gitignore");
     if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, "*\n");
-    fs.writeFileSync(this.manifestFile, JSON.stringify(this.manifest));
+    writeFileAtomic(this.manifestFile, JSON.stringify(this.manifest));
   }
 
   get tracking(): boolean {
@@ -104,7 +108,8 @@ export class BeforeStore {
           .split("\0")
           .filter((e) => e.length > 3)
           .map((e) => e.slice(3));
-        repo = { top: path.resolve(top), dirty };
+        const gone = dirty.filter((rel) => !fs.existsSync(path.join(top, rel)));
+        repo = { top: path.resolve(top), dirty, gone };
       }
     }
     this.manifest = { t0: Date.now(), originals: {}, unknown: [], repo };
@@ -168,8 +173,16 @@ export class BeforeStore {
     if (!candidates) candidates = walk(this.cwd);
     if (!candidates) return { found: [], originals: new Map([["*", null]]) }; // too big to tell
 
+    // A tracked file that is gone now (rm, mv through the shell) changed too — unless it was
+    // already gone when tracking began. Only git can tell: a folder walk never sees it.
+    const deleted = (abs: string) => {
+      if (!m.repo || fs.existsSync(abs)) return false;
+      const rel = path.relative(m.repo.top, abs).split(path.sep).join("/");
+      return !(m.repo.gone ?? []).includes(rel);
+    };
+
     for (const abs of new Set(candidates.map((c) => path.resolve(c)))) {
-      if (abs.split(path.sep).includes(".pi") || !isCode(abs) || known(abs) || !newer(abs)) continue;
+      if (abs.split(path.sep).includes(".pi") || !isCode(abs) || known(abs) || !(newer(abs) || deleted(abs))) continue;
       found.push(abs);
       let original: Original | null = null;
       if (m.repo && !path.relative(m.repo.top, abs).startsWith("..")) {
@@ -229,7 +242,7 @@ export class BeforeStore {
       }
     });
     // The note is on disk before any file changes: a crash from here on is recoverable.
-    fs.writeFileSync(this.journalFile, JSON.stringify(journal));
+    writeFileAtomic(this.journalFile, JSON.stringify(journal));
     try {
       for (const [abs, o] of swaps) {
         if ("absent" in o) fs.rmSync(abs, { force: true });

@@ -1,16 +1,19 @@
-import { exec } from "node:child_process";
-import { promisify } from "node:util";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import type { ScenariosConfig } from "./config";
 import { resolvePlaywrightCli } from "./playwright-cli";
-
-const pexec = promisify(exec);
+import { runCommand, shellQuote } from "../shared/run-command";
+import { plainOutputEnv, stripAnsi } from "../shared/output";
 
 export type VisionImageContent = { type: "image"; mimeType: string; data: string };
 
-export const QA_CAPTURE_SPEC = ".pi/scenarios/__qa-capture.spec.ts";
+export const QA_CAPTURE_SPEC_NAME = "__qa-capture.spec.ts";
+
+/** The capture spec lives in the project's scenarios folder, wherever its config puts that. */
+export function qaCaptureSpec(config: ScenariosConfig): string {
+  return path.posix.join(config.scenariosDir.replace(/\\/g, "/"), QA_CAPTURE_SPEC_NAME);
+}
 
 export const VISUAL_CHECKLIST = `Review the screenshot(s) for:
 - **Blank/white image** — NOT valid proof (Flutter/canvas not rendered, or stale build). Rebuild if needed, wait for canvas, or use browser_screenshot on live Chrome.
@@ -162,8 +165,8 @@ export function buildVisionContent(intro: string, images: VisionImageContent[], 
   return [{ type: "text" as const, text }, ...images];
 }
 
-function ensureQaCaptureSpec(cwd: string): void {
-  const specPath = path.join(cwd, QA_CAPTURE_SPEC);
+function ensureQaCaptureSpec(cwd: string, config: ScenariosConfig): void {
+  const specPath = path.join(cwd, qaCaptureSpec(config));
   fs.mkdirSync(path.dirname(specPath), { recursive: true });
   if (fs.existsSync(specPath)) {
     const existing = fs.readFileSync(specPath, "utf8");
@@ -207,29 +210,24 @@ async function runPlaywrightCapture(
   fs.mkdirSync(path.dirname(outputAbs), { recursive: true });
 
   const pw = await resolvePlaywrightCli(cwd);
-  const cmd = `${pw} test "${specRel}" --config "${config.playwrightConfig}" --grep "${grep}"`;
-  const env = {
-    ...process.env,
-    PI_QA_PATH: urlPath,
-    PI_QA_OUTPUT: outputAbs,
-  };
+  const cmd = `${pw} test ${shellQuote(specRel)} --config ${shellQuote(config.playwrightConfig)} --grep ${shellQuote(grep)}`;
 
   if (signal?.aborted) {
     return { ok: false, outputPath: outputRel, error: "aborted" };
   }
 
-  try {
-    await pexec(cmd, {
-      cwd,
-      env,
-      timeout: timeoutMs,
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-      signal,
-    });
-  } catch (e: unknown) {
-    const err = e as { stderr?: string; stdout?: string; message?: string };
-    const out = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim() || err.message || "capture failed";
+  // Through runCommand: Esc, /skip and the timeout stop Playwright, its browser and the
+  // dev server it started — not only the shell around them.
+  const r = await runCommand(cmd, {
+    cwd,
+    timeoutMs,
+    signal,
+    env: plainOutputEnv({ PI_QA_PATH: urlPath, PI_QA_OUTPUT: outputAbs }),
+    maxOutputBytes: 4 * 1024 * 1024,
+  });
+  if (r.aborted) return { ok: false, outputPath: outputRel, error: "aborted" };
+  if (r.timedOut || r.code !== 0) {
+    const out = stripAnsi(r.out).trim() || (r.timedOut ? "capture timed out" : "capture failed");
     return { ok: false, outputPath: outputRel, error: out };
   }
 
@@ -256,11 +254,11 @@ export async function captureQaShot(
   config: ScenariosConfig,
   signal?: AbortSignal,
 ): Promise<CaptureResult> {
-  ensureQaCaptureSpec(cwd);
+  ensureQaCaptureSpec(cwd, config);
   return runPlaywrightCapture(
     cwd,
     config,
-    QA_CAPTURE_SPEC,
+    qaCaptureSpec(config),
     config.qaShot.outputPath,
     config.qaShot.urlPath,
     "@qa",
@@ -277,11 +275,11 @@ export async function capturePageScreenshot(
   outputRel: string,
   signal?: AbortSignal,
 ): Promise<CaptureResult> {
-  ensureQaCaptureSpec(cwd);
+  ensureQaCaptureSpec(cwd, config);
   return runPlaywrightCapture(
     cwd,
     config,
-    QA_CAPTURE_SPEC,
+    qaCaptureSpec(config),
     outputRel,
     urlPath,
     "@qa",

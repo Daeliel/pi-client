@@ -75,6 +75,31 @@ function packageHasScript(cwd: string, name: string): boolean {
   }
 }
 
+/** Packages and tools that mean "this Node project draws something in a browser". */
+const WEB_DEPS =
+  /^(react|react-dom|preact|vue|svelte|solid-js|lit|@angular\/core|next|nuxt|astro|gatsby|@remix-run\/react|@sveltejs\/kit|vite|webpack|parcel|@vitejs\/.+|phaser|three|pixi\.js|@babylonjs\/core|d3|htmx\.org|alpinejs|tailwindcss|bootstrap|electron)$/;
+const WEB_COMMAND = /\b(vite|next|nuxt|astro|webpack|parcel|react-scripts|ng serve|svelte-kit|gatsby|remix|http-server|live-server|serve)\b/;
+const WEB_CONFIGS = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "next.config.js", "next.config.mjs", "next.config.ts", "nuxt.config.ts", "svelte.config.js", "astro.config.mjs", "angular.json", "webpack.config.js"];
+
+/**
+ * A Node project with a web UI. A `start` or `dev` script alone is not a sign of one — an API
+ * server, a bot and a CLI have those too, and they should not get a browser attached and
+ * screenshot tools offered.
+ */
+function nodeHasWebUi(cwd: string): boolean {
+  if (exists(cwd, "index.html") || exists(cwd, "public/index.html") || exists(cwd, "src/index.html")) return true;
+  if (WEB_CONFIGS.some((f) => exists(cwd, f))) return true;
+  const raw = readText(cwd, "package.json");
+  if (!raw) return false;
+  try {
+    const pkg = JSON.parse(raw) as { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some((d) => WEB_DEPS.test(d))) return true;
+    return [pkg.scripts?.dev, pkg.scripts?.start].some((c) => typeof c === "string" && WEB_COMMAND.test(c));
+  } catch {
+    return false;
+  }
+}
+
 function isFlutterPubspec(cwd: string): boolean {
   const raw = readText(cwd, "pubspec.yaml");
   if (!raw) return false;
@@ -147,15 +172,7 @@ export function detectStacks(cwd: string): StackDetection {
     signals.push("no known manifest");
   }
 
-  const hasWebUi =
-    flutter ||
-    staticWeb ||
-    (node &&
-      (packageHasScript(cwd, "dev") ||
-        packageHasScript(cwd, "start") ||
-        exists(cwd, "vite.config.ts") ||
-        exists(cwd, "vite.config.js") ||
-        exists(cwd, "index.html")));
+  const hasWebUi = flutter || staticWeb || (node && nodeHasWebUi(cwd));
 
   let playwright: PlaywrightServeHint | null = null;
   if (flutter) {
@@ -177,7 +194,7 @@ export function detectStacks(cwd: string): StackDetection {
       url: "http://localhost:5173",
       note: "Node/Vite-style: npm run dev (edit port if your app differs).",
     };
-  } else if (node && packageHasScript(cwd, "start")) {
+  } else if (node && hasWebUi && packageHasScript(cwd, "start")) {
     playwright = {
       command: "npm start",
       url: "http://localhost:3000",
@@ -214,12 +231,17 @@ export function isWebPath(filePath: string): boolean {
   return /\.(html?|css|scss|less|jsx?|tsx?|vue|svelte|dart)$/i.test(n) || n.includes("/web/");
 }
 
+/** Files that are UI whatever the project: markup, styles, components. (A .js or .ts file may be a server.) */
+export function isUiPath(filePath: string): boolean {
+  return /\.(html?|css|scss|less|jsx|tsx|vue|svelte|dart)$/i.test(filePath.replace(/\\/g, "/"));
+}
+
 /** Whether this turn should inject web/browser lane procedures. */
 export function shouldInjectWebProcedure(cwd: string, changedFiles: Iterable<string> = []): boolean {
   const detection = detectStacks(cwd);
   if (detection.hasWebUi) return true;
   for (const f of changedFiles) {
-    if (isWebPath(f)) return true;
+    if (isUiPath(f)) return true;
   }
   return false;
 }

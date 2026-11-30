@@ -1,9 +1,7 @@
-import { exec } from "node:child_process";
-import { promisify } from "node:util";
 import { clipMiddle, plainOutputEnv, stripAnsi } from "../shared/output";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ScenariosConfig, RunnerConfig } from "./config";
+import { persistScenariosSetting, type ScenariosConfig, type RunnerConfig } from "./config";
 import type { ScenarioDefinition, ScenarioCheckResult, ScenariosRunResult } from "./types";
 import {
   buildPlaywrightConfigTemplate,
@@ -17,10 +15,8 @@ import { resolvePlaywrightCli } from "./playwright-cli";
 import { collectPreflightWarnings } from "./preflight";
 import { hasBlockingSpecWarnings, scanSpecFileContent, formatSpecPatternWarnings } from "./spec-audit";
 import { detectStacks } from "../shared/stack-detect";
-import { runCommand } from "../shared/run-command";
+import { runCommand, shellQuote } from "../shared/run-command";
 import { localPython } from "../shared/python";
-
-const pexec = promisify(exec);
 
 interface RunOutput {
   code: number;
@@ -71,11 +67,12 @@ function prepareCommand(
   playwrightConfig?: string,
   playwrightCli = "playwright",
 ): string {
-  const fileArg = files.map((f) => `"${f.replace(/"/g, '\\"')}"`).join(" ");
+  const fileArg = files.map((f) => shellQuote(f)).join(" ");
   let command = template
     .replace(/\{py\}/g, py ?? "python")
-    .replace(/\{files\}/g, fileArg || ".")
-    .replace(/\{config\}/g, playwrightConfig ?? ".pi/playwright.config.ts")
+    // Function replacers: a `$` in a file name must not be read as a replacement pattern.
+    .replace(/\{files\}/g, () => fileArg || ".")
+    .replace(/\{config\}/g, () => playwrightConfig ?? ".pi/playwright.config.ts")
     .replace(/\{pw\}/g, playwrightCli);
   if (playwrightCli !== "playwright") {
     command = command.replace(/^playwright(?=\s)/, playwrightCli);
@@ -100,8 +97,8 @@ export function ensureScenariosDir(cwd: string, config: ScenariosConfig): void {
   }
 }
 
-/** Create .pi/playwright.config.ts when the project uses web scenarios (never overwrites). */
-export async function ensurePlaywrightProjectDeps(cwd: string): Promise<string | null> {
+/** True when the project lists @playwright/test, which web specs import. Null: no readable package.json. */
+function hasPlaywrightDep(cwd: string): boolean | null {
   const pkgPath = path.join(cwd, "package.json");
   if (!fs.existsSync(pkgPath)) return null;
   try {
@@ -109,25 +106,48 @@ export async function ensurePlaywrightProjectDeps(cwd: string): Promise<string |
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };
-    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (deps["@playwright/test"]) return null;
+    return Boolean({ ...pkg.dependencies, ...pkg.devDependencies }["@playwright/test"]);
   } catch {
-    return "could not read package.json — run: npm install -D @playwright/test";
+    return null;
+  }
+}
+
+/** Who may be asked before the project's dependencies are changed. */
+export interface InstallAsker {
+  hasUI: boolean;
+  ui: { confirm(title: string, message: string): Promise<boolean> };
+}
+
+/**
+ * Web specs import @playwright/test, so the project needs it as a dev dependency. Adding one
+ * changes the user's package.json and lock file: that is asked first (`installPlaywright`
+ * "ask", the default), done without asking ("always"), or left to the user ("never"). A "no"
+ * is remembered for the project. Returns a note for the model, or null when nothing is needed.
+ */
+export async function ensurePlaywrightProjectDeps(cwd: string, config?: ScenariosConfig, asker?: InstallAsker): Promise<string | null> {
+  const has = hasPlaywrightDep(cwd);
+  if (has === true) return null;
+  if (has === null) return fs.existsSync(path.join(cwd, "package.json")) ? "could not read package.json — run: npm install -D @playwright/test" : null;
+
+  const policy = config?.installPlaywright ?? "ask";
+  const manual = "@playwright/test is not in this project's package.json — web specs cannot import it until the user runs: npm install -D @playwright/test";
+  if (policy === "never") return manual;
+  if (policy === "ask") {
+    if (!asker?.hasUI) return manual;
+    const yes = await asker.ui.confirm(
+      "Add Playwright to this project?",
+      "Web acceptance specs import @playwright/test. Install it as a dev dependency here (npm install -D @playwright/test)? " +
+        "This changes package.json and the lock file. No is remembered for this project.",
+    );
+    if (!yes) {
+      persistScenariosSetting(cwd, { installPlaywright: "never" });
+      return manual;
+    }
   }
 
-  try {
-    await pexec("npm install -D @playwright/test", {
-      cwd,
-      timeout: 120000,
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    return "installed @playwright/test in project";
-  } catch (e: unknown) {
-    const err = e as { stderr?: string; stdout?: string; message?: string };
-    const out = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim() || err.message || "npm install failed";
-    return `npm install -D @playwright/test failed: ${out}`;
-  }
+  const r = await runCommand("npm install -D @playwright/test", { cwd, timeoutMs: 180000, maxOutputBytes: 4 * 1024 * 1024 });
+  if (r.code === 0 && !r.timedOut && !r.aborted) return "installed @playwright/test in project";
+  return `npm install -D @playwright/test failed: ${stripAnsi(r.out).trim().slice(-1500) || "npm install failed"}`;
 }
 
 export function ensureConsoleCaptureHelper(cwd: string, config: ScenariosConfig): boolean {
@@ -186,6 +206,12 @@ export function ensureWebScaffold(
   return created;
 }
 
+/** A test path that leaves the project folder (absolute elsewhere, or `../…`). */
+export function outsideProject(cwd: string, testFile: string): boolean {
+  const rel = path.relative(path.resolve(cwd), path.resolve(cwd, testFile.trim()));
+  return rel === "" || rel.startsWith("..") || path.isAbsolute(rel);
+}
+
 export function validateDefinitions(
   cwd: string,
   scenarios: ScenarioDefinition[],
@@ -207,6 +233,10 @@ export function validateDefinitions(
     if (!s.title?.trim()) errors.push(`Scenario ${s.id}: title is required.`);
     if (!s.steps?.trim()) errors.push(`Scenario ${s.id}: steps are required.`);
     if (!s.testFile?.trim()) errors.push(`Scenario ${s.id}: testFile is required.`);
+    else if (outsideProject(cwd, s.testFile)) {
+      errors.push(`Scenario ${s.id}: testFile ${s.testFile} is outside the project — use a path inside it (e.g. .pi/scenarios/${s.id}.spec.ts).`);
+      continue;
+    }
     if (!["web", "api", "script"].includes(s.kind)) {
       errors.push(`Scenario ${s.id}: kind must be web, api, or script.`);
       continue;
@@ -357,7 +387,7 @@ export async function runScenarios(
           if (!fs.existsSync(abs)) return [];
           try {
             const text = fs.readFileSync(abs, "utf8");
-            return scanSpecFileContent(c.testFile.replace(/\\/g, "/"), text, { canvasProject, blind: config.modelBlind });
+            return scanSpecFileContent(c.testFile.replace(/\\/g, "/"), text, { canvasProject, blind: config.modelBlind, requireAssertion: true });
           } catch {
             return [];
           }
