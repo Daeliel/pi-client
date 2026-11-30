@@ -95,6 +95,11 @@ function deleteFindings(command: string, where: Where): Finding[] {
         out.push({ kind: "command", what: `delete a folder named by a variable (${t})`, key: `rm:${t}` });
         continue;
       }
+      // `C:\…` is a full path on Windows; elsewhere path.resolve would read it as a folder in the project.
+      if (process.platform !== "win32" && /^[A-Za-z]:([\\/]|$)/.test(expanded)) {
+        out.push({ kind: "command", what: `delete ${t} (outside the project)`, key: `rm:${t}` });
+        continue;
+      }
       const target = path.resolve(base, expanded.replace(/[\\/]\*$/, "") || ".");
       if (inside(target, tmp) && target !== tmp) continue;
       if (target === path.resolve(where.cwd) || /^\.?[\\/]?\*$/.test(t)) {

@@ -231,11 +231,19 @@ export class ChangeWindow {
       return [];
     }
     if (!now) return [];
-    const root = path.resolve(this.cwd);
+    // Git names the folder by its real path; the cwd may be spelled another way (a Windows
+    // short name like RUNNER~1, a link). Try both before calling a file "outside".
+    const roots = [path.resolve(this.cwd)];
+    try {
+      const real = fs.realpathSync.native(this.cwd);
+      if (real !== roots[0]) roots.push(real);
+    } catch {
+      // the folder is gone: the first spelling will do
+    }
     const out: string[] = [];
     for (const abs of diffStates(this.base, now)) {
-      const rel = path.relative(root, abs);
-      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      const rel = roots.map((r) => path.relative(r, abs)).find((r) => r && !r.startsWith("..") && !path.isAbsolute(r));
+      if (!rel) continue;
       const posix = rel.split(path.sep).join("/");
       if (LOCK_FILE.test(posix)) continue;
       out.push(posix);
