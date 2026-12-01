@@ -131,7 +131,8 @@ describe("notify", () => {
       const t = new Date(Date.now() - 60_000);
       fs.utimesSync(files.source, t, t);
       ensureFocusSource(home);
-      assert.equal(fs.statSync(files.source).mtimeMs, t.getTime(), "unchanged: not written again");
+      // File systems keep times at different precision (Linux gave …835.999 for …836): allow a little.
+      assert.ok(Math.abs(fs.statSync(files.source).mtimeMs - t.getTime()) < 5, "unchanged: not written again");
       assert.ok(fs.existsSync(files.exe), "unchanged: the built program stays");
       fs.writeFileSync(files.source, "changed");
       ensureFocusSource(home);
