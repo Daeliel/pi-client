@@ -8,6 +8,7 @@ import planExt from "../extensions/plan/index";
 import { addSource } from "../extensions/plan/sources";
 import playtestExt from "../extensions/playtest/index";
 import { playtestOn, setPlaytestSession } from "../extensions/shared/playtest";
+import { setStrict } from "../extensions/shared/guard-strict";
 import { APP_VERIFY_CONFIG, call, createHarness, reply, seenBy, writeProjectConfig } from "./harness";
 
 const BLUEPRINT = ".pi/blueprint/BLUEPRINT.md";
@@ -94,6 +95,40 @@ describe("autopilot", () => {
       assert.equal(h.faux.getPendingResponseCount(), 1, "quiet once the scope is done");
     } finally {
       h.dispose();
+    }
+  });
+
+  it("with strict guard mode on, the user confirms it pauses for the run; saying no does not start it", async () => {
+    for (const confirmPause of [false, true]) {
+      const asked: string[] = [];
+      const h = await createHarness({
+        extensions: [planExt, autopilotExt],
+        files: { [BLUEPRINT]: BP },
+        ui: {
+          ...approvingUi(),
+          confirm: (async (title: string, message: string) => {
+            asked.push(`${title}: ${message}`);
+            return title.startsWith("Strict mode") ? confirmPause : false;
+          }) as never,
+        },
+      });
+      try {
+        seedSources(h.cwd);
+        writeProjectConfig(h.cwd, "verify.config.json", APP_VERIFY_CONFIG);
+        writeProjectConfig(h.cwd, "autopilot.config.json", { checkpoints: false });
+        setStrict(true);
+        h.faux.setResponses([call("write", { path: "a.app", content: "fixed" }), reply("R-01 done"), call("write", { path: "b.app", content: "done" }), reply("R-02 done"), reply("unused")]);
+        await h.session.prompt("/autopilot");
+        await h.settle();
+        const pauses = asked.filter((q) => q.startsWith("Strict mode pauses during autopilot"));
+        assert.equal(pauses.length, 1, asked.join(" | "));
+        assert.match(pauses[0]!, /every command the model runs is written to the guard log/);
+        const ran = fs.existsSync(path.join(h.cwd, ".pi/blueprint/run.json"));
+        assert.equal(ran, confirmPause, confirmPause ? "confirmed: the run starts" : "declined: no run");
+      } finally {
+        setStrict(false);
+        h.dispose();
+      }
     }
   });
 

@@ -7,6 +7,8 @@ import { armPlaytestOnce, endPlaytestOnce, GATED_TOOLS, playtestOn, playtestSess
 import { readBlueprint, setMark, writeBlueprint } from "../plan/blueprint";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { activeItems, autopilotRunning, clearActive } from "../plan/marks";
+import { answerOffer, loadPlaytestConfig, notePlaytestOn, OFFER_AFTER, saveDefault, type Scope } from "./default";
+import { wordCompletions } from "../shared/completions";
 
 /**
  * Playtest mode: no gates, no tests. The model builds what it is asked, then hands over —
@@ -50,6 +52,10 @@ export function formatHandover(h: Handover): string {
 }
 
 export const GOOD = "Good — it's done";
+export const DEFAULT_PROJECT = "Yes, in this project";
+export const DEFAULT_ALL = "Yes, in all projects";
+export const NOT_NOW = "Not now";
+export const NEVER_ASK = "No, and don't ask again";
 export const NOT_RIGHT = "Not right — I'll say what";
 
 export default function (pi: ExtensionAPI) {
@@ -95,10 +101,19 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    let restored = false;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type === "custom" && entry.customType === STATE_TYPE) {
         setPlaytestSession(Boolean((entry.data as { session?: boolean } | undefined)?.session));
+        restored = true;
       }
+    }
+    // A new session (nothing saved in it yet) starts in playtest when that is the user's default.
+    // Not while autopilot runs: a run needs its gates.
+    if (!restored && loadPlaytestConfig(ctx.cwd).defaultOn && !autopilotRunning(ctx.cwd, loadPlanConfig(ctx.cwd).blueprintPath)) {
+      setPlaytestSession(true);
+      persist();
+      if (ctx.hasUI) ctx.ui.notify("Playtest mode on (your default). /playtest off for this session; /playtest default off to change it.", "info");
     }
     saved = playtestSession();
     syncTools();
@@ -214,13 +229,65 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  /** Ask where the default goes; null when the user backed out. */
+  async function pickScope(ctx: ExtensionContext, on: boolean): Promise<Scope | null> {
+    if (!ctx.hasUI) return "project";
+    const choice = await ctx.ui.select(`${on ? "Start" : "Stop starting"} sessions in playtest mode — where?`, ["This project", "All projects"]);
+    return choice === "This project" ? "project" : choice === "All projects" ? "all" : null;
+  }
+
+  /** Someone who keeps turning playtest on is offered, once, to make it the default. */
+  async function maybeOfferDefault(ctx: ExtensionContext) {
+    if (!ctx.hasUI || !notePlaytestOn(ctx.sessionManager.getSessionId(), ctx.cwd)) return;
+    const choice = await ctx.ui.select(
+      `You've turned playtest mode on in ${OFFER_AFTER} sessions. Start new sessions in playtest mode by default?\n` +
+        "(Autopilot still turns it off for its runs. /playtest default off changes it later.)",
+      [DEFAULT_PROJECT, DEFAULT_ALL, NOT_NOW, NEVER_ASK],
+    );
+    if (choice === DEFAULT_PROJECT || choice === DEFAULT_ALL) {
+      const file = saveDefault(ctx.cwd, choice === DEFAULT_PROJECT ? "project" : "all", true);
+      answerOffer(true);
+      ctx.ui.notify(`Playtest is now the default ${choice === DEFAULT_PROJECT ? "in this project" : "in every project"} (${file}).`, "info");
+    } else if (choice === NEVER_ASK) {
+      answerOffer(true);
+    } else {
+      answerOffer(false);
+    }
+  }
+
   pi.registerCommand("playtest", {
-    description: "Playtest mode — the model builds and hands over, you test; no gates or specs. on | off",
+    description: "Playtest mode — the model builds and hands over, you test; no gates or specs. on | off | default [on|off]",
+    getArgumentCompletions: wordCompletions({
+      on: { description: "for this session: no gates, you test" },
+      off: { description: "the gates are back" },
+      default: { description: "start every new session in playtest mode, or not", next: { on: "then pick this project or all", off: "then pick this project or all" } },
+    }),
     handler: async (args, ctx) => {
-      const wanted = args.trim().toLowerCase();
+      const [wanted = "", value = ""] = args.trim().toLowerCase().split(/\s+/);
+      if (wanted === "default") {
+        if (value !== "on" && value !== "off") {
+          ctx.ui.notify(
+            `Playtest by default: ${loadPlaytestConfig(ctx.cwd).defaultOn ? "on" : "off"} here.\n/playtest default on|off — then pick this project or all projects.`,
+            "info",
+          );
+          return;
+        }
+        const scope = await pickScope(ctx, value === "on");
+        if (!scope) return;
+        const file = saveDefault(ctx.cwd, scope, value === "on");
+        answerOffer(true);
+        const now = loadPlaytestConfig(ctx.cwd).defaultOn;
+        ctx.ui.notify(
+          `Playtest by default: ${value} ${scope === "project" ? "in this project" : "in all projects"} (${file}).` +
+            (now !== (value === "on") ? ` This project's own setting still says ${now ? "on" : "off"}.` : "") +
+            " It applies from the next session.",
+          "info",
+        );
+        return;
+      }
       if (wanted !== "on" && wanted !== "off") {
         ctx.ui.notify(
-          `Playtest mode: ${playtestOn() ? "on" : "off"}.\n/playtest on|off — for this session. /once playtest <prompt> — for one request, until you say it's good.`,
+          `Playtest mode: ${playtestOn() ? "on" : "off"}.\n/playtest on|off — for this session. /once playtest <prompt> — for one request, until you say it's good. /playtest default on|off — for every new session.`,
           "info",
         );
         return;
@@ -238,6 +305,7 @@ export default function (pi: ExtensionAPI) {
           : "Playtest mode off — the gates are back.",
         "info",
       );
+      if (wanted === "on") await maybeOfferDefault(ctx);
     },
   });
 }

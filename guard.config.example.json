@@ -1,8 +1,10 @@
 {
-  "_comment": "Copy to ~/.pi/guard.config.json (only that file counts; a project cannot switch its own guard off). The guard asks before the things a model must not do on its own; with nobody there (autopilot, no UI) it blocks. /guard shows its state, /guard off|on for one session.",
+  "_comment": "Copy to ~/.pi/guard.config.json (only that file counts; a project cannot switch its own guard off). The guard asks before the things a model must not do on its own; with nobody there (autopilot, no UI) it blocks. strict: ask before every shell command that can change something (read-only ones pass; paused during autopilot, after you confirm). log: write what the guard did to the project's .pi/guard-log.jsonl. /guard shows its state, /guard off|on and /guard strict on|off for one session, /guard log to read the log.",
   "enabled": true,
   "commands": true,
   "secrets": true,
   "outsideEdits": true,
-  "web": true
+  "web": true,
+  "strict": false,
+  "log": true
 }

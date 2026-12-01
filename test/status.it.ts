@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import statusExt from "../extensions/status/index";
+import * as os from "node:os";
+import statusExt, { strictLabel } from "../extensions/status/index";
+import { setStrict } from "../extensions/shared/guard-strict";
 import planExt from "../extensions/plan/index";
 import { call, createHarness, reply, seenBy } from "./harness";
 
@@ -121,6 +123,24 @@ describe("status line", () => {
       assert.equal(saved.enabled, false);
     } finally {
       h.dispose();
+    }
+  });
+
+  it("strict guard mode shows as paused while autopilot runs, since nobody is there to answer", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "status-strict-"));
+    try {
+      assert.equal(strictLabel(dir), undefined, "off: nothing shown");
+      setStrict(true);
+      assert.equal(strictLabel(dir), "strict guard");
+      const run = path.join(dir, ".pi", "blueprint", "run.json");
+      fs.mkdirSync(path.dirname(run), { recursive: true });
+      fs.writeFileSync(run, JSON.stringify({ status: "running" }));
+      assert.equal(strictLabel(dir), "strict guard paused (autopilot)");
+      fs.writeFileSync(run, JSON.stringify({ status: "paused" }));
+      assert.equal(strictLabel(dir), "strict guard", "back after the run");
+    } finally {
+      setStrict(false);
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

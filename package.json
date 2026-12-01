@@ -39,6 +39,7 @@
       "./extensions/vision-relay",
       "./extensions/playtest",
       "./extensions/notify",
+      "./extensions/complaints",
       "./extensions/live-models",
       "./extensions/compaction",
       "./extensions/context-budget"

@@ -8,6 +8,7 @@ import { readJsonConfig } from "../shared/json-config";
 import { extractEditPath, isEditTool } from "../shared/edit-tools";
 import { syncOwnedTools } from "../shared/tool-activation";
 import { playtestOn } from "../shared/playtest";
+import { strictOn } from "../shared/guard-strict";
 import { readBlueprint, TIERS } from "../plan/blueprint";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { activeItems, autopilotRunning } from "../plan/marks";
@@ -80,6 +81,13 @@ export function planPercent(cwd: string): number | null {
   return Math.round((items.filter((i) => i.mark === "x").length / items.length) * 100);
 }
 
+/** Strict guard mode as the status line shows it: autopilot pauses it for a run (nobody is there to answer). */
+export function strictLabel(cwd: string): string | undefined {
+  if (!strictOn()) return undefined;
+  // The same test the guard uses to decide nobody is there to ask.
+  return autopilotRunning(cwd, loadPlanConfig(cwd).blueprintPath) ? "strict guard paused (autopilot)" : "strict guard";
+}
+
 export function formatStatus(parts: { mode?: string; step?: string; phase?: string; plan?: number | null; estimate?: number }): string {
   const percent = parts.plan != null ? `${parts.plan}%` : parts.estimate != null ? `~${parts.estimate}%` : "";
   return [parts.mode, parts.step, parts.phase, percent].filter(Boolean).join(" · ");
@@ -109,7 +117,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.setWidget(WIDGET, undefined);
       return;
     }
-    ctx.ui.setWidget(WIDGET, [formatStatus({ mode: playtestOn() ? "playtest mode" : undefined, step, phase, plan: planPercent(ctx.cwd), estimate })], { placement: "aboveEditor" });
+    ctx.ui.setWidget(WIDGET, [formatStatus({ mode: [playtestOn() && "playtest mode", strictLabel(ctx.cwd)].filter(Boolean).join(" · ") || undefined, step, phase, plan: planPercent(ctx.cwd), estimate })], { placement: "aboveEditor" });
   }
 
   function reset() {

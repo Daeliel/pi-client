@@ -12,7 +12,7 @@ import { normalizeToolPath } from "../shared/edit-tools";
  * never matches.
  */
 
-export type Kind = "command" | "secret" | "outside" | "web";
+export type Kind = "command" | "secret" | "outside" | "web" | "strict";
 
 export interface Finding {
   kind: Kind;
@@ -196,4 +196,120 @@ const NETWORK =
 /** After web text was read: a command that sends or fetches data over the network. */
 export function networkCommand(command: string): Finding[] {
   return NETWORK.test(command) ? [{ kind: "web", what: "contact the network after reading web pages", key: `net:${command.trim()}` }] : [];
+}
+
+// ---------- strict mode ----------
+
+/** Programs that only look: listing, reading, searching, printing versions. */
+const READ_ONLY = new Set([
+  "ls", "dir", "cat", "type", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "ag", "tree", "pwd",
+  "echo", "printf", "which", "where", "whoami", "hostname", "date", "stat", "file", "du", "df", "uname", "id",
+  "sort", "uniq", "cut", "tr", "diff", "cmp", "jq", "realpath", "dirname", "basename", "test", "[", "true", "false",
+  "cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location",
+  "test-path", "select-string", "resolve-path", "measure-object", "select-object", "where-object", "sort-object",
+  "format-table", "format-list", "out-string", "out-null", "write-output", "write-host", "join-path", "split-path",
+  "gci", "gc", "gi", "gl", "pwd", "sls",
+]);
+
+/** Git subcommands that change nothing. */
+const GIT_READ = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "reflog", "grep", "remote", "config", "branch", "tag", "stash"]);
+/** ... as long as they come without the arguments that make them write. */
+const GIT_WRITE_ARGS: Record<string, RegExp> = {
+  remote: /^(add|remove|rm|rename|set-url|prune)$/,
+  config: /^(--add|--unset|--unset-all|--replace-all|--edit|-e)$|^[^-]\S*$/, // `git config key value` writes; `--get`/`--list` read
+  branch: /^(-d|-D|--delete|-m|-M|--move|-c|-C|--copy|--set-upstream-to|-u)$|^[^-]/,
+  tag: /^(-d|--delete|-a|-s|-f)$|^[^-]/,
+  stash: /^(push|pop|apply|drop|clear|save|store|create)$/,
+};
+/** npm, pnpm, yarn subcommands that change nothing. */
+const PKG_READ = new Set(["ls", "list", "view", "info", "show", "outdated", "why", "explain", "help", "config", "root", "bin", "prefix", "search", "audit"]);
+/** Tools whose first argument is a subcommand: "git commit" and "git push" are different kinds of command. */
+const SUBCOMMAND_TOOLS = new Set(["git", "npm", "pnpm", "yarn", "bun", "npx", "bunx", "pnpx", "docker", "cargo", "go", "pip", "pip3", "uv", "dotnet", "kubectl", "gh", "brew", "apt", "winget", "choco", "scoop", "make", "deno", "poetry", "rustup", "conda", "mvn", "gradle", "composer"]);
+/** ... and those whose subcommand takes a name: `npm run build` and `npm run dev` differ. */
+const NAMED_SUB = /^(run|run-script|exec|x|dlx|test|-m)$/;
+
+function programName(word: string): string {
+  return path.basename(word.replace(/\\/g, "/")).replace(/\.(exe|cmd|bat|ps1)$/i, "").toLowerCase();
+}
+
+/** A segment's words with leading `VAR=value` assignments dropped. */
+function commandWords(seg: string): string[] {
+  const w = words(seg);
+  while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!)) w.shift();
+  return w;
+}
+
+/** Writing a file through `>`/`>>` (not to /dev/null, $null or nul). */
+function writesFile(seg: string): boolean {
+  const re = /(^|[^0-9&<>])>>?\s*("[^"]*"|'[^']*'|[^\s;&|]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(seg))) {
+    const to = strip(m[2]!).toLowerCase();
+    if (to.startsWith("&")) continue;
+    if (!["/dev/null", "$null", "nul", "nul:"].includes(to)) return true;
+  }
+  return false;
+}
+
+/** True when a command segment only looks and changes nothing. */
+export function readOnlySegment(seg: string): boolean {
+  if (writesFile(seg)) return false;
+  const w = commandWords(seg);
+  if (w.length === 0) return true;
+  const prog = programName(w[0]!);
+  const args = w.slice(1);
+  if (args.length && args.every((a) => /^(--version|-v|-V|--help|-h|version|help)$/.test(a))) return true;
+  if (prog === "find") return !args.some((a) => /^-(delete|exec|execdir|ok|fprint\w*)$/.test(a));
+  if (prog === "sed") return !args.some((a) => /^(-i|--in-place)/.test(a));
+  if (prog === "awk") return !args.some((a) => /inplace/.test(a));
+  if (/^get-/.test(prog)) return true;
+  if (prog === "git") {
+    const sub = args.find((a) => !a.startsWith("-"));
+    if (!sub || !GIT_READ.has(sub)) return false;
+    const rest = args.slice(args.indexOf(sub) + 1);
+    const writeArg = GIT_WRITE_ARGS[sub];
+    if (sub === "config") return rest.some((a) => /^(--get\w*|--list|-l)$/.test(a));
+    if (sub === "stash") return rest[0] === "list" || rest[0] === "show";
+    return !writeArg || !rest.some((a) => writeArg.test(a));
+  }
+  if (prog === "npm" || prog === "pnpm" || prog === "yarn") {
+    const sub = args.find((a) => !a.startsWith("-"));
+    if (sub === "config") return args.includes("get") || args.includes("list");
+    return Boolean(sub && PKG_READ.has(sub));
+  }
+  return READ_ONLY.has(prog);
+}
+
+/** The kind of command "Allow for this session" remembers: `npm test`, `git commit`, `node`. */
+export function commandFamily(seg: string): string {
+  const w = commandWords(seg);
+  if (w.length === 0) return "";
+  const prog = programName(w[0]!);
+  if (!SUBCOMMAND_TOOLS.has(prog) && prog !== "python" && prog !== "python3" && prog !== "py") return prog;
+  const rest = w.slice(1);
+  // Options that take a value before the subcommand: `git -C dir push` is a push.
+  for (let j = 0; j < rest.length - 1; j++) {
+    if (/^(-C|-c|--git-dir|--work-tree|--prefix|--cwd|--dir|--manifest-path|-f|--file)$/.test(rest[j]!)) rest.splice(j, 2), j--;
+    else if (!rest[j]!.startsWith("-")) break;
+  }
+  const i = rest.findIndex((a) => !a.startsWith("-") || NAMED_SUB.test(a));
+  if (i < 0) return prog;
+  const sub = rest[i]!;
+  if (prog.startsWith("py")) return sub === "-m" && rest[i + 1] ? `${prog} -m ${rest[i + 1]}` : prog;
+  if (NAMED_SUB.test(sub) && rest[i + 1] && !rest[i + 1]!.startsWith("-")) return `${prog} ${sub} ${rest[i + 1]}`;
+  return `${prog} ${sub}`;
+}
+
+/** Strict mode: every part of a shell command that can change something, one finding per kind of command. */
+export function strictFindings(command: string): Finding[] {
+  const out: Finding[] = [];
+  const seen = new Set<string>();
+  for (const seg of segments(command)) {
+    if (readOnlySegment(seg)) continue;
+    const family = commandFamily(seg) || seg.slice(0, 40);
+    if (seen.has(family)) continue;
+    seen.add(family);
+    out.push({ kind: "strict", what: `run \`${family}\``, key: `strict:${family}` });
+  }
+  return out;
 }

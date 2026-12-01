@@ -22,11 +22,12 @@ import notify from "../extensions/notify/index";
 import liveModels from "../extensions/live-models/index";
 import compaction from "../extensions/compaction/index";
 import contextBudget from "../extensions/context-budget/index";
+import complaints from "../extensions/complaints/index";
 import { createHarness, reply, seenBy, writeProjectConfig } from "./harness";
 
 const h = await createHarness({
   // Every extension in package.json's "pi.extensions", in that order (a test keeps the two in step).
-  extensions: [guard, antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, liveModels, compaction, contextBudget],
+  extensions: [guard, antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, complaints, liveModels, compaction, contextBudget],
   ui: {},
   files: { "package.json": JSON.stringify({ scripts: { dev: "vite" } }), "index.html": "<html></html>" },
 });

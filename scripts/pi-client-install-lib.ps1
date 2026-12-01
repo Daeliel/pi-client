@@ -348,6 +348,31 @@ function Show-ResearchKeyHint {
     Write-Host "  https://api-dashboard.search.brave.com/register" -ForegroundColor Gray
 }
 
+# Ctrl+Backspace deletes a whole word, as in most editors. Pi binds only Ctrl+W and
+# Alt+Backspace to that by default. Other bindings in the file are kept, and a choice the
+# user made for this action themselves is never changed.
+function Add-PiClientKeybindings {
+    $path = Join-Path (Get-PiAgentDir) "keybindings.json"
+    $action = "tui.editor.deleteWordBackward"
+    $bindings = New-Object PSObject
+    if (Test-Path $path) {
+        try {
+            $raw = Get-Content $path -Raw
+            if ($raw -and $raw.Trim()) { $bindings = $raw | ConvertFrom-Json }
+        } catch {
+            Write-Host "Keybindings: $path is not valid JSON - left as it is." -ForegroundColor Yellow
+            return
+        }
+        if ($bindings.PSObject.Properties.Name -contains $action) { return }
+    }
+    $bindings | Add-Member -NotePropertyName $action -NotePropertyValue @("ctrl+w", "alt+backspace", "ctrl+backspace") -Force
+    $dir = Split-Path $path -Parent
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = $bindings | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "Keybindings: Ctrl+Backspace now deletes a whole word ($path)." -ForegroundColor Green
+}
+
 # One command: register if needed + pi update --extensions.
 # (git pull runs in install-on-client.ps1 BEFORE this library is loaded.)
 function Sync-PiClientOnClient {
@@ -357,6 +382,7 @@ function Sync-PiClientOnClient {
     Ensure-NpmGlobalBinOnUserPath
     Ensure-PlaywrightOnClient
     Install-PiClientBootstrapModels
+    Add-PiClientKeybindings
     $null = Install-PiClientPackage
 
     Write-Host "Updating Pi foundation extensions..." -ForegroundColor Cyan

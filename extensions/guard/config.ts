@@ -16,6 +16,10 @@ export interface GuardConfig {
   outsideEdits: boolean;
   /** Label web text as untrusted, and after it ask before network commands. */
   web: boolean;
+  /** Strict mode from the start of every session: ask before any shell command that can change something. */
+  strict: boolean;
+  /** Write what the guard did to the project's .pi/guard-log.jsonl (/guard log). */
+  log: boolean;
 }
 
 export const DEFAULT_CONFIG: GuardConfig = {
@@ -24,6 +28,8 @@ export const DEFAULT_CONFIG: GuardConfig = {
   secrets: true,
   outsideEdits: true,
   web: true,
+  strict: false,
+  log: true,
 };
 
 export function userConfigPath(home: string = os.homedir()): string {

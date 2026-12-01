@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import guardExt, { ALLOW_ONCE, ALLOW_SESSION, BLOCK, WEB_LABEL } from "../extensions/guard/index";
+import { readLog } from "../extensions/guard/log";
+import { setStrict } from "../extensions/shared/guard-strict";
 import { call, createHarness, reply, seenBy, type FauxResponseStep } from "./harness";
 
 /** What the model got back from its last tool call. */
@@ -73,11 +75,13 @@ describe("guard in a session", () => {
   it("the user is asked; Allow once runs it, Block does not, Allow for this session stops asking", async () => {
     const answers = [ALLOW_ONCE, BLOCK, ALLOW_SESSION];
     const asked: string[] = [];
+    const kinds: unknown[] = [];
     const h = await createHarness({
       extensions: [guardExt],
       ui: {
-        select: (async (title: string) => {
+        select: (async (title: string, _options: string[], opts?: { blockedKind?: string }) => {
           asked.push(title);
+          kinds.push(opts?.blockedKind);
           return answers.shift();
         }) as never,
       },
@@ -96,6 +100,7 @@ describe("guard in a session", () => {
       await h.settle();
       assert.equal(asked.length, 3, `asked: ${asked.join(" | ")}`);
       assert.match(asked[0]!, /Pi wants to use a variable that can hold a key/);
+      assert.deepEqual(kinds, ["permission", "permission", "permission"], "terminals are told it is a permission request");
       assert.match(seen[0]!, /ran/, "allowed once: it ran");
       assert.match(seen[1]!, /GUARD: blocked .* The user said no\./);
       assert.match(seen[2]!, /ran/, "allowed for the session");
@@ -143,6 +148,78 @@ describe("guard in a session", () => {
       assert.equal(fs.readFileSync(path.join(h.cwd, "notes.txt"), "utf8"), "ok");
     } finally {
       restoreTemp();
+      h.dispose();
+    }
+  });
+
+  it("strict mode: read-only commands pass, a kind of command allowed for the session stops asking, and the log tells the story", async () => {
+    const answers = [ALLOW_SESSION, BLOCK];
+    const asked: string[] = [];
+    const h = await createHarness({
+      extensions: [guardExt],
+      ui: {
+        select: (async (title: string) => {
+          asked.push(title);
+          return answers.shift();
+        }) as never,
+      },
+    });
+    try {
+      await h.session.prompt("/guard strict on");
+      const seen: string[] = [];
+      h.faux.setResponses([
+        call("bash", { command: "git --version" }),
+        capture(seen, call("bash", { command: "node -e \"console.log('one')\"" })),
+        capture(seen, call("bash", { command: "node -e \"console.log('two')\"" })),
+        capture(seen, call("bash", { command: "mkdir made-by-model" })),
+        capture(seen),
+      ]);
+      await h.session.prompt("work");
+      await h.settle();
+      assert.equal(asked.length, 2, `asked: ${asked.join(" | ")}`);
+      assert.match(asked[0]!, /Pi wants to run `node`/);
+      assert.match(asked[0]!, /covers every `node` command/);
+      assert.match(asked[1]!, /Pi wants to run `mkdir`/);
+      assert.doesNotMatch(seen[0]!, /GUARD/, "a read-only command does not ask");
+      assert.match(seen[1]!, /one/);
+      assert.match(seen[2]!, /two/, "the same kind of command does not ask again");
+      assert.match(seen[3]!, /GUARD: blocked/);
+      assert.ok(!fs.existsSync(path.join(h.cwd, "made-by-model")));
+      assert.deepEqual(
+        readLog(h.cwd).map((e) => e.outcome),
+        ["strict-on", "allowed-session", "allowed-earlier", "blocked-by-user"],
+      );
+    } finally {
+      setStrict(false);
+      h.dispose();
+    }
+  });
+
+  it("strict mode with nobody to ask: commands run and are logged; the dangerous ones are still blocked", async () => {
+    const h = await createHarness({ extensions: [guardExt] });
+    const restoreTemp = elsewhereTemp();
+    const sentinel = path.join(path.dirname(h.cwd), "guard-sentinel-strict");
+    fs.mkdirSync(sentinel, { recursive: true });
+    try {
+      await h.session.prompt("/guard strict on");
+      const seen: string[] = [];
+      h.faux.setResponses([
+        call("bash", { command: "node -e \"console.log('ran')\"" }),
+        capture(seen, call("bash", { command: `rm -rf ${sentinel.split(path.sep).join("/")}` })),
+        capture(seen),
+      ]);
+      await h.session.prompt("work");
+      await h.settle();
+      assert.match(seen[0]!, /ran/);
+      assert.match(seen[1]!, /GUARD: blocked .*outside the project/);
+      assert.ok(fs.existsSync(sentinel));
+      const log = readLog(h.cwd);
+      assert.deepEqual(log.map((e) => e.outcome), ["strict-on", "ran-unattended", "blocked-unattended"]);
+      assert.deepEqual(log[1]!.what, ["run `node`"]);
+    } finally {
+      setStrict(false);
+      restoreTemp();
+      fs.rmSync(sentinel, { recursive: true, force: true });
       h.dispose();
     }
   });

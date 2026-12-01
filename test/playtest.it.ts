@@ -6,7 +6,8 @@ import verifyExt from "../extensions/verify/index";
 import scenariosExt from "../extensions/scenarios/index";
 import planExt from "../extensions/plan/index";
 import onceExt from "../extensions/once/index";
-import playtestExt, { GOOD, NOT_RIGHT, TEST_COMMAND, TEST_REQUEST } from "../extensions/playtest/index";
+import playtestExt, { DEFAULT_PROJECT, GOOD, NOT_RIGHT, NOT_NOW, TEST_COMMAND, TEST_REQUEST } from "../extensions/playtest/index";
+import { playtestOn } from "../extensions/shared/playtest";
 import { setPlaytestSession } from "../extensions/shared/playtest";
 import { APP_VERIFY_CONFIG, call, createHarness, NODE_SCENARIOS_CONFIG, reply, seenBy, writeProjectConfig } from "./harness";
 
@@ -173,3 +174,80 @@ describe("playtest mode", () => {
     }
   });
 });
+
+describe("playtest as the default", () => {
+  it("after the third session with playtest on, Pi offers to make it the default; this project's default starts new sessions in it", async () => {
+    const asked: string[] = [];
+    const h = await createHarness({
+      extensions: [playtestExt],
+      ui: {
+        select: (async (title: string) => {
+          asked.push(title);
+          return DEFAULT_PROJECT;
+        }) as never,
+      },
+    });
+    try {
+      // Two earlier sessions in which the user turned it on.
+      fs.mkdirSync(path.join(h.home, ".pi"), { recursive: true });
+      fs.writeFileSync(path.join(h.home, ".pi", "playtest.state.json"), JSON.stringify({ sessions: ["s1", "s2"], settled: false }));
+      await h.session.prompt("/playtest on");
+      assert.equal(asked.length, 1);
+      assert.match(asked[0]!, /turned playtest mode on in 3 sessions/);
+      const cfg = JSON.parse(fs.readFileSync(path.join(h.cwd, ".pi", "playtest.config.json"), "utf8"));
+      assert.equal(cfg.defaultOn, true);
+
+      // Asked once: turning it on again does not ask again.
+      await h.session.prompt("/playtest off");
+      await h.session.prompt("/playtest on");
+      assert.equal(asked.length, 1);
+    } finally {
+      setPlaytestSession(false);
+      h.dispose();
+    }
+
+    // A new session in a project with the default starts in playtest mode.
+    const notes: string[] = [];
+    const h2 = await createHarness({
+      extensions: [playtestExt],
+      files: { ".pi/playtest.config.json": JSON.stringify({ defaultOn: true }) },
+      ui: { notify: ((m: string) => void notes.push(m)) as never },
+    });
+    try {
+      assert.ok(playtestOn(), "the session starts in playtest");
+      assert.ok(notes.some((n) => /Playtest mode on \(your default\)/.test(n)));
+    } finally {
+      setPlaytestSession(false);
+      h2.dispose();
+    }
+  });
+
+  it("'Not now' counts again from zero; fewer than three sessions never asks", async () => {
+    const asked: string[] = [];
+    const h = await createHarness({
+      extensions: [playtestExt],
+      ui: {
+        select: (async (title: string) => {
+          asked.push(title);
+          return NOT_NOW;
+        }) as never,
+      },
+    });
+    try {
+      const state = path.join(h.home, ".pi", "playtest.state.json");
+      fs.mkdirSync(path.dirname(state), { recursive: true });
+      fs.writeFileSync(state, JSON.stringify({ sessions: ["s1"], settled: false }));
+      await h.session.prompt("/playtest on");
+      assert.equal(asked.length, 0, "two sessions: not yet");
+      fs.writeFileSync(state, JSON.stringify({ sessions: ["s1", "s2"], settled: false }));
+      await h.session.prompt("/playtest on");
+      assert.equal(asked.length, 1);
+      assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")), { sessions: [], settled: false });
+      assert.equal(fs.existsSync(path.join(h.cwd, ".pi", "playtest.config.json")), false);
+    } finally {
+      setPlaytestSession(false);
+      h.dispose();
+    }
+  });
+});
+

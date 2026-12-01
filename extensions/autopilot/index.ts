@@ -56,6 +56,7 @@ import { syncOwnedTools } from "../shared/tool-activation";
 import { withGateWorkingMessage } from "../shared/working-status";
 import { ChangeWindow, inPiDir, watchShellRuns } from "../shared/changes";
 import { isCodePath } from "../shared/edit-tools";
+import { STRICT_PAUSE_NOTE, strictOn } from "../shared/guard-strict";
 import type { ProofResult } from "./evidence";
 import { writeFileAtomic } from "../shared/json-config";
 
@@ -341,6 +342,12 @@ export default function (pi: ExtensionAPI) {
     if (turnOffPlaytest()) notify(ctx, "Playtest mode off — autopilot works with the checks. /playtest on again after the run.");
   }
 
+  /** Strict guard mode cannot ask anyone during a run: the user confirms it is paused for the run. */
+  async function confirmStrictPause(ctx: ExtensionContext): Promise<boolean> {
+    if (!strictOn() || !ctx.hasUI) return true;
+    return ctx.ui.confirm("Strict mode pauses during autopilot", STRICT_PAUSE_NOTE);
+  }
+
   type StartOutcome ={ started: true; first: BlueprintItem | null; note: string; startedBefore: boolean } | { started: false; reason: string; disable?: boolean };
 
   /** Approval dialog (or headless defaults), checkpoints setup, run state. */
@@ -374,6 +381,9 @@ export default function (pi: ExtensionAPI) {
       const pick = await ctx.ui.select(title, [START, "Not now", NEVER]);
       if (pick === NEVER) return { started: false, reason: "The user turned autopilot off for this session.", disable: true };
       if (pick !== START) return { started: false, reason: "The user declined autopilot for now." };
+      if (!(await confirmStrictPause(ctx))) {
+        return { started: false, reason: "The user keeps strict guard mode on, which needs them to answer every command, so autopilot did not start." };
+      }
 
       if (counts.v2 + counts.later > 0) {
         const opts = [`v1 only (${counts.v1} items)`, ...(counts.v2 ? [`v1 + v2 (${counts.v1 + counts.v2})`] : []), `everything (${items.length})`];
@@ -960,6 +970,10 @@ export default function (pi: ExtensionAPI) {
             ctx.ui.notify(`Switch to ${run.checkpoints.branch} first (git switch failed: ${sw.out.slice(0, 200)}).`, "warning");
             return;
           }
+        }
+        if (!(await confirmStrictPause(ctx))) {
+          ctx.ui.notify("Autopilot not resumed: strict mode stays on. /guard strict off, or confirm the pause, to resume.", "info");
+          return;
         }
         run.status = "running";
         run.stopReason = undefined;

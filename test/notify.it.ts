@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import notifyExt, { doneMessage, SETTLE_GRACE_MS, setSender, toastScript } from "../extensions/notify/index";
+import { ensureFocusSource, FOCUS_SOURCE, focusFiles, handlerCommand } from "../extensions/notify/focus";
 import playtestExt, { GOOD } from "../extensions/playtest/index";
 import { setPlaytestSession } from "../extensions/shared/playtest";
 import { call, createHarness, reply, writeProjectConfig } from "./harness";
@@ -88,6 +92,53 @@ describe("notify", () => {
     const s = toastScript("Pi · it's", "Done: don't panic");
     assert.match(s, /CreateTextNode\('Pi · it''s'\)/);
     assert.match(s, /CreateTextNode\('Done: don''t panic'\)/);
+    assert.doesNotMatch(s, /Register-ObjectEvent|Find-PiWindow/, "without Pi's process id it only shows the toast");
     assert.match(s, /CreateToastNotifier\('\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7\}\\WindowsPowerShell\\v1\.0\\powershell\.exe'\)/);
+  });
+
+  it("with Pi's process id, the toast links to Pi's window, builds the handler once and registers it", () => {
+    const files = { source: "C:\\Users\\me\\.pi\\notify-focus-v1.cs", exe: "C:\\Users\\me\\.pi\\notify-focus-v1.exe" };
+    const s = toastScript("t", "b", { pid: 4242, ...files });
+    assert.match(s, /AttachConsole\(\[uint32\]4242\)/);
+    assert.ok(s.includes(`if (-not (Test-Path $exe)) { Add-Type -Path '${files.source}' -OutputAssembly $exe -OutputType WindowsApplication`));
+    assert.match(s, /\$key = 'HKCU:\\Software\\Classes\\pi-focus'/);
+    assert.ok(s.includes(`$cmd = '${handlerCommand(files.exe)}'`), "the handler is the program, not a script Windows refuses to start");
+    assert.match(s, /SetAttribute\('launch', "pi-focus:\$\(\[long\]\$target\)"\)/);
+    // Finding the window happens before the toast is built, and nothing there can stop the toast.
+    assert.ok(s.indexOf("SetAttribute('launch'") < s.indexOf(".Show("));
+    assert.ok(s.indexOf("} catch {}") < s.indexOf(".Show("));
+    assert.doesNotMatch(s, /Register-ObjectEvent|Wait-Event/, "nothing waits in the background");
+    assert.equal(toastScript("t", "b", { pid: Number.NaN, ...files }), toastScript("t", "b"), "no usable id: a plain toast");
+  });
+
+  it("the handler acts only on a window number, keeps asking while the popup holds the focus, and its source is rewritten only when it changed", () => {
+    assert.ok(FOCUS_SOURCE.includes('Regex.Match(link, @"^pi-focus:/*(\\d{1,20})/?$")'));
+    assert.match(FOCUS_SOURCE, /if \(!IsWindow\(h\)\) \{ Log\(link, "that window is gone"\); return; \}/);
+    assert.match(FOCUS_SOURCE, /TotalSeconds < 3/);
+    assert.doesNotMatch(FOCUS_SOURCE, /keybd_event|AttachThreadInput/, "no key presses or input tricks");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "notify-focus-"));
+    try {
+      const old = path.join(home, ".pi");
+      fs.mkdirSync(old, { recursive: true });
+      fs.writeFileSync(path.join(old, "notify-focus.ps1"), "old script");
+      fs.writeFileSync(path.join(old, "notify-focus-v0.exe"), "old program");
+      const files = ensureFocusSource(home)!;
+      assert.deepEqual(files, focusFiles(home));
+      assert.equal(fs.readFileSync(files.source, "utf8"), FOCUS_SOURCE);
+      assert.deepEqual(fs.readdirSync(old).sort(), [path.basename(files.source)], "older handlers are removed");
+
+      fs.writeFileSync(files.exe, "built");
+      const t = new Date(Date.now() - 60_000);
+      fs.utimesSync(files.source, t, t);
+      ensureFocusSource(home);
+      assert.equal(fs.statSync(files.source).mtimeMs, t.getTime(), "unchanged: not written again");
+      assert.ok(fs.existsSync(files.exe), "unchanged: the built program stays");
+      fs.writeFileSync(files.source, "changed");
+      ensureFocusSource(home);
+      assert.equal(fs.readFileSync(files.source, "utf8"), FOCUS_SOURCE, "out of date: rewritten");
+      assert.ok(!fs.existsSync(files.exe), "and the program is built again");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

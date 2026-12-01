@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as path from "node:path";
-import { dangerousCommand, editFindings, isSecretPath, networkCommand, secretCommand, secretRead } from "./rules";
+import { commandFamily, dangerousCommand, editFindings, isSecretPath, networkCommand, readOnlySegment, secretCommand, secretRead, strictFindings } from "./rules";
 
 const cwd = path.resolve("/work/app");
 const where = { cwd, home: path.resolve("/home/me"), tmp: path.resolve("/tmp") };
@@ -116,5 +116,77 @@ describe("guard: network after web pages", () => {
     for (const cmd of ["npm test", "git status", "node build.js", "rsync -a src/ dist/"]) {
       assert.equal(networkCommand(cmd).length, 0, cmd);
     }
+  });
+});
+
+describe("guard: strict mode", () => {
+  it("commands that only look pass", () => {
+    for (const cmd of [
+      "ls -la",
+      "cat package.json",
+      "git status",
+      "git diff --stat",
+      "git log --oneline -5",
+      "git branch",
+      "git remote -v",
+      "git config --get user.name",
+      "git stash list",
+      "npm ls",
+      "node --version",
+      "python -V",
+      "grep -rn foo src",
+      "find . -name '*.ts'",
+      "sed -n 1,20p file.ts",
+      "echo hi",
+      "echo hi > /dev/null",
+      "Get-ChildItem src",
+      "Test-Path .env",
+      "cd src",
+      "head -5 a.txt 2>/dev/null",
+      "ls 2>&1",
+    ]) {
+      assert.equal(readOnlySegment(cmd), true, cmd);
+    }
+  });
+
+  it("commands that can change something ask", () => {
+    for (const cmd of [
+      "npm install",
+      "npm test",
+      "node build.js",
+      "git commit -m x",
+      "git push",
+      "git branch -D old",
+      "git config user.name me",
+      "git stash",
+      "echo hi > notes.txt",
+      "cat a >> b",
+      "find . -name '*.tmp' -delete",
+      "sed -i s/a/b/ file",
+      "rm file.txt",
+      "mkdir out",
+      "python script.py",
+      "Remove-Item x",
+    ]) {
+      assert.equal(readOnlySegment(cmd), false, cmd);
+    }
+  });
+
+  it("the kind of command is the program and its subcommand", () => {
+    assert.equal(commandFamily("npm test -- --watch"), "npm test");
+    assert.equal(commandFamily("npm run build"), "npm run build");
+    assert.equal(commandFamily("npm run dev -- --port 3000"), "npm run dev");
+    assert.equal(commandFamily("git commit -m 'x'"), "git commit");
+    assert.equal(commandFamily("NODE_ENV=test node build.js"), "node");
+    assert.equal(commandFamily("python -m pytest -q"), "python -m pytest");
+    assert.equal(commandFamily("C:\\tools\\node.exe x.js"), "node");
+    assert.equal(commandFamily("npx playwright test"), "npx playwright");
+    assert.equal(commandFamily("git -C sub push"), "git push");
+    assert.equal(commandFamily("npm --prefix web install"), "npm install");
+  });
+
+  it("a compound command asks once per kind of command that changes something", () => {
+    const f = strictFindings("cd app && npm install && npm test && git status && npm install");
+    assert.deepEqual(f.map((x) => x.key), ["strict:npm install", "strict:npm test"]);
   });
 });

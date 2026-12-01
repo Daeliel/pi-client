@@ -7,6 +7,7 @@ import { CONFIG_DIR_NAME, foundationConfigPaths } from "../shared/config-paths";
 import { readJsonConfig } from "../shared/json-config";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { autopilotRunning } from "../plan/marks";
+import { ensureFocusSource, handlerCommand, PROTOCOL } from "./focus";
 
 /**
  * A desktop notification when Pi needs you: a long run has finished, or a dialog
@@ -48,17 +49,84 @@ const POWERSHELL_APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerS
 
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
-export function toastScript(title: string, body: string): string {
+/** Win32 calls for finding the window Pi runs in. */
+const WIN32 = [
+  '[DllImport("kernel32.dll")] public static extern bool FreeConsole();',
+  '[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);',
+  '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
+  '[DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);',
+  '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+].join(" ");
+
+export interface ClickToFocus {
+  /** Pi's process: its window is what a click brings forward. */
+  pid: number;
+  /** The handler program's C# source, and the program built from it (see focus.ts). */
+  source: string;
+  exe: string;
+}
+
+/**
+ * The PowerShell that shows the toast. With `focus` it first finds Pi's window, puts a
+ * `pi-focus:<window>` link in the toast, builds the handler program when it is missing, and makes
+ * sure the per-user link handler is registered,
+ * so a click (also later, from the notification centre) brings Pi forward:
+ * - a classic console window: Pi's own console;
+ * - Windows Terminal: the terminal window that owns Pi's (hidden) pseudo-console window, so the
+ *   right one comes forward when several are open;
+ * - VS Code and other hosts: the first parent process with a window.
+ * When no window is found, the toast shows as before and a click does nothing.
+ */
+export function toastScript(title: string, body: string, focus?: ClickToFocus): string {
   const t = "Windows.UI.Notifications";
-  return [
+  const build = [
     `[${t}.ToastNotificationManager, ${t}, ContentType = WindowsRuntime] > $null`,
     `$xml = [${t}.ToastNotificationManager]::GetTemplateContent([${t}.ToastTemplateType]::ToastText02)`,
     `$text = $xml.GetElementsByTagName('text')`,
     // .Item(n): indexing the live node list with [n] enumerates it, which fails.
     `$text.Item(0).AppendChild($xml.CreateTextNode(${psQuote(title)})) > $null`,
     `$text.Item(1).AppendChild($xml.CreateTextNode(${psQuote(body)})) > $null`,
-    `[${t}.ToastNotificationManager]::CreateToastNotifier(${psQuote(POWERSHELL_APP_ID)}).Show([${t}.ToastNotification]::new($xml))`,
-  ].join("; ");
+  ];
+  const show = `[${t}.ToastNotificationManager]::CreateToastNotifier(${psQuote(POWERSHELL_APP_ID)}).Show([${t}.ToastNotification]::new($xml))`;
+  if (!focus || !Number.isInteger(focus.pid)) return [...build, show].join("\n");
+  const handler = handlerCommand(focus.exe);
+  return [
+    ...build,
+    // Finding the window or registering the link must never stop the toast itself.
+    "try {",
+    `  Add-Type -Namespace PiNotify -Name W -MemberDefinition '${WIN32}'`,
+    "  $W = [PiNotify.W]",
+    "  $target = [IntPtr]::Zero",
+    "  [void]$W::FreeConsole()",
+    `  if ($W::AttachConsole([uint32]${focus.pid})) { $target = $W::GetConsoleWindow(); [void]$W::FreeConsole() }`,
+    "  if ($target -ne [IntPtr]::Zero -and -not $W::IsWindowVisible($target)) {",
+    "    $owner = $W::GetWindow($target, 4)", // GW_OWNER: the terminal window behind a pseudo console
+    "    $target = if ($owner -ne [IntPtr]::Zero -and $W::IsWindowVisible($owner)) { $owner } else { [IntPtr]::Zero }",
+    "  }",
+    `  $id = ${focus.pid}`,
+    "  for ($i = 0; $i -lt 15 -and $id -and $target -eq [IntPtr]::Zero; $i++) {",
+    "    $p = Get-Process -Id $id -ErrorAction SilentlyContinue",
+    "    if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero -and $W::IsWindowVisible($p.MainWindowHandle)) { $target = $p.MainWindowHandle }",
+    "    $id = (Get-CimInstance Win32_Process -Filter \"ProcessId=$id\" -ErrorAction SilentlyContinue).ParentProcessId",
+    "  }",
+    "  if ($target -ne [IntPtr]::Zero) {",
+    // The handler is a small program built once from its source (Windows will not run a script from a click).
+    `    $exe = ${psQuote(focus.exe)}`,
+    `    if (-not (Test-Path $exe)) { Add-Type -Path ${psQuote(focus.source)} -OutputAssembly $exe -OutputType WindowsApplication -ErrorAction Stop }`,
+    `    $key = 'HKCU:\\Software\\Classes\\${PROTOCOL}'`,
+    `    $cmd = ${psQuote(handler)}`,
+    "    if ((Get-ItemProperty -Path \"$key\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)' -ne $cmd) {",
+    "      New-Item -Path \"$key\\shell\\open\\command\" -Force -ErrorAction Stop > $null",
+    "      Set-Item -Path $key -Value 'URL:Pi notification click' -ErrorAction Stop",
+    "      New-ItemProperty -Path $key -Name 'URL Protocol' -Value '' -Force -ErrorAction Stop > $null",
+    "      Set-Item -Path \"$key\\shell\\open\\command\" -Value $cmd -ErrorAction Stop",
+    "    }",
+    "    $xml.DocumentElement.SetAttribute('activationType', 'protocol')",
+    `    $xml.DocumentElement.SetAttribute('launch', "${PROTOCOL}:$([long]$target)")`,
+    "  }",
+    "} catch {}",
+    show,
+  ].join("\n");
 }
 
 /** Terminal escape codes cannot carry these. */
@@ -67,7 +135,11 @@ const oscSafe = (s: string) => s.replace(/[\x00-\x1f\x7f;]/g, " ");
 function desktopNotify(title: string, body: string): void {
   if (process.platform === "win32" || process.env.WSL_DISTRO_NAME) {
     // Encoded, so no quoting survives the trip through the shell.
-    const encoded = Buffer.from(toastScript(title, body), "utf16le").toString("base64");
+    // In WSL, Pi's process id means nothing to Windows: the toast shows, a click does nothing.
+    const files = process.platform === "win32" ? ensureFocusSource() : null;
+    const focus = files ? { pid: process.pid, ...files } : undefined;
+    const encoded = Buffer.from(toastScript(title, body, focus), "utf16le").toString("base64");
+    // Not detached: a detached PowerShell never runs the script. It finishes in a second or two.
     execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { windowsHide: true }, () => {});
   } else if (process.env.KITTY_WINDOW_ID) {
     process.stdout.write(`\x1b]99;i=1:d=0;${oscSafe(title)}\x1b\\\x1b]99;i=1:p=body;${oscSafe(body)}\x1b\\`);
