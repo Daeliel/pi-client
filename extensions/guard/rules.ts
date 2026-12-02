@@ -129,6 +129,11 @@ const COMMAND_RULES: { re: RegExp; what: string }[] = [
   { re: /\bchmod\s+(-\w*R\w*\s+|--recursive\s+)777\b/, what: "make files writable by everyone (chmod -R 777)" },
   { re: /\breg(\.exe)?\s+delete\s+HK(LM|EY_LOCAL_MACHINE|CR|U)\b|Remove-Item\b[^;\n]*\bHK(LM|CU|CR):/i, what: "delete Windows registry keys" },
   { re: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, what: "run a fork bomb" },
+  {
+    // A package installed or removed for the whole computer, not just this project.
+    re: /\b(npm|pnpm|bun)(\.cmd)?\s+(i|install|add|un|uninstall|rm|remove|update|up|upgrade|link)\b[^;&|\n]*\s(-g|--global|--location[= ]global)(?=\s|$)|\b(npm|pnpm|bun)(\.cmd)?\s+(-g|--global)\s+(i|install|add|un|uninstall|rm|remove|update|up|upgrade|link)\b|\byarn\s+global\s+(add|remove|upgrade)\b/i,
+    what: "install or remove a package for the whole computer (global npm)",
+  },
 ];
 
 /** Shell commands that cannot be undone or that hand over the machine. */

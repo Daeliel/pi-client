@@ -77,6 +77,8 @@ export interface HarnessOptions {
   limits?: { contextWindow: number; maxTokens: number };
   /** Session settings, e.g. { compaction: { enabled: false } }. */
   settings?: Parameters<typeof SettingsManager.inMemory>[0];
+  /** How Pi runs, as extensions see it (ctx.mode): "rpc" is an app attached. Pi's default otherwise. */
+  mode?: "tui" | "rpc" | "json" | "print";
 }
 
 export interface Harness {
@@ -158,7 +160,7 @@ export async function createHarness(opts: HarnessOptions): Promise<Harness> {
     sessionManager: SessionManager.inMemory(cwd),
     settingsManager: SettingsManager.inMemory(opts.settings),
   });
-  await session.bindExtensions(opts.ui ? { uiContext: fakeUi(opts.ui) } : {});
+  await session.bindExtensions({ ...(opts.ui ? { uiContext: fakeUi(opts.ui) } : {}), ...(opts.mode ? { mode: opts.mode } : {}) });
 
   return {
     cwd,

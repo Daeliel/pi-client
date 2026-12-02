@@ -1,3 +1,4 @@
+import { emitApp, emitMode, newAskId } from "../shared/app-events";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { projectEditPath, isEditTool } from "../shared/edit-tools";
@@ -117,6 +118,7 @@ export default function (pi: ExtensionAPI) {
     }
     saved = playtestSession();
     syncTools();
+    if (ctx.hasUI) emitMode(pi, ctx);
   });
 
   pi.on("input", async (event) => {
@@ -169,11 +171,25 @@ export default function (pi: ExtensionAPI) {
     const h = handover;
     handover = null;
     if (!ctx.hasUI) return;
-    const choice = await ctx.ui.select(`Ready to test\n\n${formatHandover(h)}`, [GOOD, NOT_RIGHT]);
+    const title = `Ready to test\n\n${formatHandover(h)}`;
+    emitApp(pi, ctx, {
+      kind: "ask",
+      askId: newAskId(),
+      type: "handover",
+      say: "It's ready for you to try.",
+      options: [
+        { id: "good", label: "Good, it's done", value: GOOD },
+        { id: "not-right", label: "Not right", value: NOT_RIGHT },
+      ],
+      handover: h,
+      dialogTitle: title,
+    });
+    const choice = await ctx.ui.select(title, [GOOD, NOT_RIGHT]);
     if (choice === GOOD) {
       const ticked = tickPlanItems(ctx);
       endPlaytestOnce();
       syncTools();
+      emitMode(pi, ctx);
       // Written now, right after the handover: as a nextTurn message it would land after the
       // user's next request and read as if that had been tested.
       pi.sendMessage({
@@ -185,7 +201,9 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     if (choice === NOT_RIGHT) {
-      const note = (await ctx.ui.input("What is not right?", "e.g. it doesn't start; the button does nothing; too slow"))?.trim();
+      const placeholder = "e.g. it doesn't start; the button does nothing; too slow";
+      emitApp(pi, ctx, { kind: "ask", askId: newAskId(), type: "tell", say: "What's not right?", placeholder, options: [], dialogTitle: "What is not right?" });
+      const note = (await ctx.ui.input("What is not right?", placeholder))?.trim();
       if (!note) return;
       pi.sendUserMessage(`I tested it — not right yet: ${note}\n\nFix that, then hand_over again.`);
     }
@@ -299,6 +317,7 @@ export default function (pi: ExtensionAPI) {
       setPlaytestSession(wanted === "on");
       persist();
       syncTools();
+      emitMode(pi, ctx);
       ctx.ui.notify(
         wanted === "on"
           ? "Playtest mode on — no gates or specs. The model hands over when done; your Good or Not right settles it."

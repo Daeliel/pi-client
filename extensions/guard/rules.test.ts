@@ -190,3 +190,26 @@ describe("guard: strict mode", () => {
     assert.deepEqual(f.map((x) => x.key), ["strict:npm install", "strict:npm test"]);
   });
 });
+
+describe("guard: packages for the whole computer", () => {
+  it("asks before a global install or removal", () => {
+    for (const cmd of [
+      "npm i -g @playwright/test",
+      "npm install --global typescript",
+      "cd app && npm i -g x 2>&1 | tail -3",
+      "npm -g uninstall eslint",
+      "npm.cmd install --location=global serve",
+      "pnpm add -g turbo",
+      "bun add --global vite",
+      "yarn global add nodemon",
+    ]) {
+      assert.ok(flagged(cmd), cmd);
+    }
+  });
+
+  it("leaves project installs and global reads alone", () => {
+    for (const cmd of ["npm i", "npm install -D @playwright/test", "npm ls -g @playwright/test", "npm root -g", "pnpm add zod", "npm i --save-dev vitest"]) {
+      assert.equal(flagged(cmd), false, cmd);
+    }
+  });
+});

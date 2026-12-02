@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DEFAULT_CONFIG } from "./config.ts";
-import { formatScenarioProgress, runScenarios, type ScenarioProgress } from "./engine.ts";
+import { ensurePlaywrightProjectDeps, formatScenarioProgress, markPlaywrightAdded, runnerForKind, runScenarios, type ScenarioProgress } from "./engine.ts";
 import type { ScenarioDefinition } from "./types.ts";
 
 describe("runScenarios progress", () => {
@@ -33,6 +33,46 @@ describe("runScenarios progress", () => {
       } catch {
         // Windows may hold the dir briefly; leftovers in tmp are harmless.
       }
+    }
+  });
+});
+
+describe("script runner by spec language", () => {
+  it("runs a JavaScript or TypeScript script spec with node --test under the default runner", () => {
+    for (const f of [".pi/scenarios/cli.spec.ts", "a.test.mjs", "b.js", "c.cjs", "d.mts"]) {
+      assert.equal(runnerForKind(DEFAULT_CONFIG, "script", f).command, "node --test {files}", f);
+    }
+  });
+
+  it("keeps python for a .py spec and keeps a runner the user configured", () => {
+    assert.equal(runnerForKind(DEFAULT_CONFIG, "script", "check.py").command, DEFAULT_CONFIG.script.command);
+    const custom = { ...DEFAULT_CONFIG, script: { enabled: true, command: "bun test {files}", probe: "bun --version" } };
+    assert.equal(runnerForKind(custom, "script", "cli.spec.ts").command, "bun test {files}");
+  });
+
+  it("keeps a disabled default runner disabled", () => {
+    const off = { ...DEFAULT_CONFIG, script: { ...DEFAULT_CONFIG.script, enabled: false } };
+    assert.equal(runnerForKind(off, "script", "cli.spec.ts").enabled, false);
+  });
+});
+
+describe("Playwright for a project", () => {
+  it("does not ask or install again once it was added and then removed", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-pwdeps-"));
+    try {
+      const pkg = path.join(cwd, "package.json");
+      fs.writeFileSync(pkg, JSON.stringify({ name: "x", devDependencies: { "@playwright/test": "^1" } }));
+      // Simulate the earlier yes and install: mark it added, then the dependency disappears.
+      markPlaywrightAdded(cwd);
+      fs.writeFileSync(pkg, JSON.stringify({ name: "x" }));
+      let asked = 0;
+      const asker = { hasUI: true, ui: { confirm: async () => { asked++; return true; } } };
+      const note = await ensurePlaywrightProjectDeps(cwd, DEFAULT_CONFIG, asker);
+      assert.equal(asked, 0);
+      assert.match(note ?? "", /removed from package\.json/);
+      assert.match(note ?? "", /kind "script"/);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });

@@ -380,7 +380,7 @@ describe("autopilot", () => {
       await h.settle();
 
       const transcript = JSON.stringify(h.session.messages);
-      assert.match(transcript, /Not done yet — open in this run:\\n {2}\[ \] R-02/);
+      assert.match(transcript, /Not done yet\. Open in this run:\\n {2}\[ \] R-02/);
       const bp = readBp(h.cwd);
       assert.match(bp, /- \[x\] \*\*R-01\*\*/);
       assert.match(bp, /- \[-\] \*\*R-02\*\*.*· deferred: needs a design decision/);

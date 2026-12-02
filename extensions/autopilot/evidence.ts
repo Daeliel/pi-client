@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { loadConfig as loadScenariosConfig } from "../scenarios/config";
 import { formatReport, runScenarios } from "../scenarios/engine";
@@ -21,8 +22,24 @@ export function resolveSpecPath(cwd: string, proves: string): string {
   return path.posix.join(loadScenariosConfig(cwd).scenariosDir.replace(/\\/g, "/"), proves);
 }
 
-function kindFor(file: string): ScenarioDefinition["kind"] {
-  return /\.test\.py$/i.test(file) ? "api" : "web";
+/**
+ * How to run an item's spec. A .py spec is an API test (pytest). A JS/TS spec is a browser test
+ * only when it uses Playwright; anything else (node:test for a command-line tool or a library)
+ * is a script spec, which runs with `node --test`. A spec not written yet counts as a browser
+ * test, as before: the run then reports it missing.
+ */
+export function kindFor(cwd: string, file: string): ScenarioDefinition["kind"] {
+  if (/\.py$/i.test(file)) return /\.test\.py$/i.test(file) ? "api" : "script";
+  let text = "";
+  try {
+    text = fs.readFileSync(path.resolve(cwd, file), "utf8");
+  } catch {
+    return "web";
+  }
+  const playwright = /from\s+["'](@playwright\/test|playwright)["']|require\(\s*["'](@playwright\/test|playwright)["']\s*\)/;
+  // A spec may get Playwright's `test` through a helper of its own: it still drives a page.
+  const drivesPage = /\(\s*\{[^}]*\bpage\b[^}]*\}\s*\)\s*=>|\bpage\.(goto|locator|click|getBy\w+)\(/;
+  return playwright.test(text) || drivesPage.test(text) ? "web" : "script";
 }
 
 /**
@@ -55,7 +72,7 @@ export async function proveItem(
     title: `${item.id} ${item.title}`.slice(0, 120),
     steps: item.title,
     testFile,
-    kind: kindFor(testFile),
+    kind: kindFor(cwd, testFile),
   };
   onStep?.(`${item.id}: ${path.posix.basename(testFile)}`);
   const config = loadScenariosConfig(cwd);

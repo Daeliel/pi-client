@@ -7,6 +7,8 @@ import { setStrict, strictOn } from "../shared/guard-strict";
 import { wordCompletions } from "../shared/completions";
 import { loadConfig, userConfigPath, type GuardConfig } from "./config";
 import { appendLog, formatEntry, logPath, readLog, type Outcome } from "./log";
+import { emitApp, emitMode, newAskId } from "../shared/app-events";
+import { plainAsk, plainOutcome } from "./plain";
 import { dangerousCommand, editFindings, networkCommand, secretCommand, secretRead, strictFindings, type Finding } from "./rules";
 
 /**
@@ -121,27 +123,50 @@ export default function (pi: ExtensionAPI) {
       }
       const whats = whatsOf(findings);
       log(ctx, "blocked-unattended", tool, detail, whats);
+      emitApp(pi, ctx, { kind: "edge", decision: "blocked", by: "rule", say: plainOutcome(findings, false, "rule"), detail: `${whats.join(", and ")}: ${detail}` });
       return { block: true, reason: blockedReason(whats, "Nobody is here to approve it (autopilot or no UI).") };
     }
 
     const whats = whatsOf(findings);
     const families = findings.filter((f) => f.kind === "strict").map((f) => f.what.replace(/^run /, ""));
     const sessionNote = families.length ? `\n(${ALLOW_SESSION} covers every ${families.join(" and every ")} command.)` : "";
-    const pick = await ctx.ui.select(
-      `Pi wants to ${whats.join(", and ")}:\n  ${detail.length > 300 ? `${detail.slice(0, 300)}…` : detail}${sessionNote}`,
-      [ALLOW_ONCE, ALLOW_SESSION, BLOCK],
-      PERMISSION_DIALOG,
-    );
+    const title = `Pi wants to ${whats.join(", and ")}:\n  ${detail.length > 300 ? `${detail.slice(0, 300)}…` : detail}${sessionNote}`;
+    emitApp(pi, ctx, {
+      kind: "ask",
+      askId: newAskId(),
+      type: "permission",
+      ...plainAsk(findings),
+      options: [
+        { id: "allow-once", label: ALLOW_ONCE, value: ALLOW_ONCE },
+        { id: "allow-session", label: ALLOW_SESSION, value: ALLOW_SESSION },
+        { id: "block", label: "Don't allow", value: BLOCK },
+      ],
+      dialogTitle: title,
+      detail: `${whats.join(", and ")}: ${detail}`,
+    });
+    const pick = await ctx.ui.select(title, [ALLOW_ONCE, ALLOW_SESSION, BLOCK], PERMISSION_DIALOG);
+    const edge = (allowedNow: boolean, forSession = false) =>
+      emitApp(pi, ctx, {
+        kind: "edge",
+        decision: allowedNow ? "allowed" : "blocked",
+        by: "you",
+        ...(forSession ? { forSession } : {}),
+        say: plainOutcome(findings, allowedNow, "you"),
+        detail: `${whats.join(", and ")}: ${detail}`,
+      });
     if (pick === ALLOW_ONCE) {
       log(ctx, "allowed-once", tool, detail, whats);
+      edge(true);
       return;
     }
     if (pick === ALLOW_SESSION) {
       for (const f of findings) allowed.add(f.key);
       log(ctx, "allowed-session", tool, detail, whats);
+      edge(true, true);
       return;
     }
     log(ctx, "blocked-by-user", tool, detail, whats);
+    edge(false);
     return { block: true, reason: blockedReason(whats, "The user said no.") };
   });
 
@@ -180,6 +205,7 @@ export default function (pi: ExtensionAPI) {
         const want = second === "off" ? false : second === "on" || !strictOn();
         setStrict(want);
         log(ctx, want ? "strict-on" : "strict-off", "", "");
+        emitMode(pi, ctx);
         const paused = ctx.hasUI && !userThere(ctx);
         ctx.ui.notify(
           want

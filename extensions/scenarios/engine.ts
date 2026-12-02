@@ -1,7 +1,7 @@
 import { clipMiddle, plainOutputEnv, stripAnsi } from "../shared/output";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { persistScenariosSetting, type ScenariosConfig, type RunnerConfig } from "./config";
+import { DEFAULT_CONFIG, persistScenariosSetting, type ScenariosConfig, type RunnerConfig } from "./config";
 import type { ScenarioDefinition, ScenarioCheckResult, ScenariosRunResult } from "./types";
 import {
   buildPlaywrightConfigTemplate,
@@ -80,10 +80,19 @@ function prepareCommand(
   return command;
 }
 
-function runnerForKind(config: ScenariosConfig, kind: ScenarioDefinition["kind"]): RunnerConfig {
+/** Script specs in JavaScript or TypeScript: Node runs them (node:test), not python. */
+const NODE_SPEC = /\.(m|c)?(js|ts)$/i;
+export const NODE_SCRIPT_RUNNER: RunnerConfig = { enabled: true, command: "node --test {files}", probe: "node --version" };
+
+export function runnerForKind(config: ScenariosConfig, kind: ScenarioDefinition["kind"], testFile = ""): RunnerConfig {
   if (kind === "web") return config.web;
   if (kind === "api") return config.api;
-  return config.script;
+  // The default script runner is python; a .js/.ts spec under it would be read as python and fail
+  // with a syntax error. A runner the user configured is kept as it is.
+  const s = config.script;
+  const isDefault = s.command === DEFAULT_CONFIG.script.command && s.probe === DEFAULT_CONFIG.script.probe;
+  if (isDefault && NODE_SPEC.test(testFile)) return { ...NODE_SCRIPT_RUNNER, enabled: s.enabled };
+  return s;
 }
 
 function resolveTestPath(cwd: string, testFile: string): string {
@@ -112,6 +121,14 @@ function hasPlaywrightDep(cwd: string): boolean | null {
   }
 }
 
+/** Projects where @playwright/test was installed in this process. */
+const playwrightAdded = new Set<string>();
+
+/** Record that @playwright/test was installed in this project (also used by tests). */
+export function markPlaywrightAdded(cwd: string): void {
+  playwrightAdded.add(path.resolve(cwd));
+}
+
 /** Who may be asked before the project's dependencies are changed. */
 export interface InstallAsker {
   hasUI: boolean;
@@ -128,6 +145,15 @@ export async function ensurePlaywrightProjectDeps(cwd: string, config?: Scenario
   const has = hasPlaywrightDep(cwd);
   if (has === true) return null;
   if (has === null) return fs.existsSync(path.join(cwd, "package.json")) ? "could not read package.json — run: npm install -D @playwright/test" : null;
+  // Added once in this session and gone again: something removed it on purpose (often a "no
+  // dependencies" rule). Asking and installing again would only start a tug of war.
+  if (playwrightAdded.has(path.resolve(cwd))) {
+    return (
+      "@playwright/test was added to this project earlier with the user's OK and has since been removed from package.json, so it was not added again. " +
+      "Web specs need it. If this is not a web page (a command-line tool, a library), define the scenarios with kind \"script\" instead: a .js/.ts spec runs with node --test. " +
+      "Do not install it globally or link it from outside the project."
+    );
+  }
 
   const policy = config?.installPlaywright ?? "ask";
   const manual = "@playwright/test is not in this project's package.json — web specs cannot import it until the user runs: npm install -D @playwright/test";
@@ -146,7 +172,10 @@ export async function ensurePlaywrightProjectDeps(cwd: string, config?: Scenario
   }
 
   const r = await runCommand("npm install -D @playwright/test", { cwd, timeoutMs: 180000, maxOutputBytes: 4 * 1024 * 1024 });
-  if (r.code === 0 && !r.timedOut && !r.aborted) return "installed @playwright/test in project";
+  if (r.code === 0 && !r.timedOut && !r.aborted) {
+    markPlaywrightAdded(cwd);
+    return "installed @playwright/test in project";
+  }
   return `npm install -D @playwright/test failed: ${stripAnsi(r.out).trim().slice(-1500) || "npm install failed"}`;
 }
 
@@ -310,7 +339,7 @@ export async function runScenarios(
       continue;
     }
 
-    const runner = runnerForKind(config, scenario.kind);
+    const runner = runnerForKind(config, scenario.kind, scenario.testFile);
     if (runner.enabled === false) {
       checks.push({
         scenarioId: scenario.id,

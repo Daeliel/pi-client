@@ -39,7 +39,7 @@ export function buildBrief(opts: {
 ${item.id}: ${item.title}${input}
 ${evidence}${refs}${opts.context ? `\n\n${opts.context}` : ""}
 
-${opts.startedBefore ? `${item.id} was already started earlier and its evidence does not pass yet: first look at what is already built for it, finish that — do not rebuild it from scratch.\n\n` : ""}Build ${item.id} now, then make its evidence pass. Do not work on other items, and do not change the [ ] marks in the blueprint — autopilot sets them from evidence. ${ASSUMPTION_RULE}
+${opts.startedBefore ? `${item.id} was already started earlier and its evidence does not pass yet: first look at what is already built for it, finish that — do not rebuild it from scratch.\n\n` : ""}Build ${item.id} now, then make its evidence pass. When it passes, stop: end your turn, and autopilot proves ${item.id}, commits it and gives you the next item. Do not work on other items, and do not change the [ ] marks in the blueprint — autopilot sets them from evidence. ${ASSUMPTION_RULE}
 
 Plan (blueprint ${"order"}):
 ${opts.summary}`;
@@ -81,6 +81,15 @@ ${run} ${look}
 For anything a person could not do, could not understand, or that looks wrong — add an item to the current tier of the blueprint (\`- [ ] **R-nn** … · input: … · proves: …\`). Then stop: autopilot builds the new items, or finishes if you added none.`;
 }
 
-export function buildFinishCheck(open: BlueprintItem[]): string {
-  return `Not done yet — open in this run:\n${open.map((i) => `  [${i.mark}] ${i.id} ${i.title.slice(0, 80)}`).join("\n")}\nContinue with the first one.`;
+/**
+ * finish_autopilot while items are still open. Marks are only set when the model stops (the
+ * item is proven at the end of the turn), so a model that built ahead must stop, not keep
+ * re-running checks inside one long turn waiting for a tick that cannot come.
+ */
+export function buildFinishCheck(open: BlueprintItem[], current: string | null = null): string {
+  const list = open.map((i) => `  [${i.mark}] ${i.id} ${i.title.slice(0, 80)}`).join("\n");
+  const now = current
+    ? `You are building ${current}. If its work is in place, stop now: end your turn with no more tool calls. Autopilot then proves ${current}, ticks and commits it, and gives you the next item.`
+    : "Stop now: end your turn with no more tool calls. Autopilot then gives you the next item.";
+  return `Not done yet. Open in this run:\n${list}\n\nThe marks are set by autopilot, never during your turn: an item is proven and ticked when you stop. ${now} Work you already did for a later item counts when its turn comes and its evidence passes, so that turn can be short.`;
 }

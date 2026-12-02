@@ -2,6 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { budgetDecision, parseBudget } from "./budget.ts";
 import { slugify } from "./checkpoints.ts";
+import { buildFinishCheck } from "./procedure.ts";
+import { kindFor } from "./evidence.ts";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { BlueprintItem } from "../plan/blueprint.ts";
 
 describe("budget", () => {
   const base = { usedMinutes: 0, budgetMinutes: 180, finished: 0, open: 5, replanAt: -1 };
@@ -40,5 +46,47 @@ describe("checkpoint branch names", () => {
   it("keeps whole words", () => {
     assert.equal(slugify("Make a.app say fixed and b.app record the second step"), "make-a-app-say-fixed-and-b-app-record");
     assert.equal(slugify("!!!"), "run");
+  });
+});
+
+describe("finish_autopilot with items still open", () => {
+  const open = [
+    { id: "R-02", mark: " ", tier: "v1", title: "Streak rule", proves: "verify", fields: {}, line: 3 },
+    { id: "R-03", mark: " ", tier: "v1", title: "add command", proves: "verify", fields: {}, line: 4 },
+  ] as BlueprintItem[];
+
+  it("tells a model that built ahead to stop so the current item can be proven", () => {
+    const text = buildFinishCheck(open, "R-01");
+    assert.match(text, /R-02 Streak rule/);
+    assert.match(text, /You are building R-01\. If its work is in place, stop now/);
+    assert.match(text, /ticked when you stop/);
+    assert.doesNotMatch(text, /Continue with the first one/);
+  });
+
+  it("with no item in progress, still says to stop for the next one", () => {
+    assert.match(buildFinishCheck(open), /Stop now: end your turn/);
+  });
+});
+
+describe("how an item's spec is run", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-kind-"));
+  const spec = (name: string, text: string) => {
+    fs.writeFileSync(path.join(dir, name), text);
+    return name;
+  };
+
+  it("a node:test spec for a command-line tool is a script spec, not a browser test", () => {
+    const f = spec("cli.spec.ts", `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("add", () => assert.ok(true));\n`);
+    assert.equal(kindFor(dir, f), "script");
+  });
+
+  it("a Playwright spec is a browser test, also through a helper of its own", () => {
+    assert.equal(kindFor(dir, spec("a.spec.ts", `import { test, expect } from "@playwright/test";\n`)), "web");
+    assert.equal(kindFor(dir, spec("b.spec.ts", `import { test } from "./helpers/fixtures";\ntest("x", async ({ page }) => { await page.goto("/"); });\n`)), "web");
+  });
+
+  it("python: a .test.py spec is an API test; a spec not written yet stays a browser test", () => {
+    assert.equal(kindFor(dir, "health.test.py"), "api");
+    assert.equal(kindFor(dir, "missing.spec.ts"), "web");
   });
 });

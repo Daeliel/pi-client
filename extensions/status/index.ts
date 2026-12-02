@@ -12,6 +12,7 @@ import { strictOn } from "../shared/guard-strict";
 import { readBlueprint, TIERS } from "../plan/blueprint";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { activeItems, autopilotRunning } from "../plan/marks";
+import { emitApp, emitMode, resetAppEvents, type AppPhase } from "../shared/app-events";
 
 /**
  * One line above the editor while the agent works:
@@ -88,6 +89,18 @@ export function strictLabel(cwd: string): string | undefined {
   return autopilotRunning(cwd, loadPlanConfig(cwd).blueprintPath) ? "strict guard paused (autopilot)" : "strict guard";
 }
 
+/** The app's name for a phase, and a plain sentence for it when the model gave no step. */
+export function appPhase(phase: string): { phase: AppPhase; say: string } {
+  if (!phase) return { phase: "idle", say: "" };
+  if (phase === "thinking") return { phase: "thinking", say: "Thinking it through" };
+  if (phase.startsWith("editing")) return { phase: "changing", say: "Making changes" };
+  if (phase.startsWith("reading")) return { phase: "reading", say: "Reading what's there" };
+  if (phase === "running commands") return { phase: "running", say: "Running things" };
+  if (phase === "checking") return { phase: "checking", say: "Checking that it works" };
+  if (phase === "researching") return { phase: "researching", say: "Looking things up" };
+  return { phase: "working", say: "Working on it" };
+}
+
 export function formatStatus(parts: { mode?: string; step?: string; phase?: string; plan?: number | null; estimate?: number }): string {
   const percent = parts.plan != null ? `${parts.plan}%` : parts.estimate != null ? `~${parts.estimate}%` : "";
   return [parts.mode, parts.step, parts.phase, percent].filter(Boolean).join(" · ");
@@ -113,11 +126,30 @@ export default function (pi: ExtensionAPI) {
 
   function render(ctx: ExtensionContext) {
     if (!ctx.hasUI) return;
+    emitMode(pi, ctx);
     if (!enabled || (!step && !phase)) {
+      emitActivity(ctx, null);
       ctx.ui.setWidget(WIDGET, undefined);
       return;
     }
-    ctx.ui.setWidget(WIDGET, [formatStatus({ mode: [playtestOn() && "playtest mode", strictLabel(ctx.cwd)].filter(Boolean).join(" · ") || undefined, step, phase, plan: planPercent(ctx.cwd), estimate })], { placement: "aboveEditor" });
+    const plan = planPercent(ctx.cwd);
+    emitActivity(ctx, plan);
+    ctx.ui.setWidget(WIDGET, [formatStatus({ mode: [playtestOn() && "playtest mode", strictLabel(ctx.cwd)].filter(Boolean).join(" · ") || undefined, step, phase, plan, estimate })], { placement: "aboveEditor" });
+  }
+
+  /** The same line for an app, in parts (sent only when an app is attached). */
+  function emitActivity(ctx: ExtensionContext, plan: number | null) {
+    const { phase: p, say } = appPhase(enabled ? phase : "");
+    const percent = plan ?? estimate;
+    emitApp(pi, ctx, {
+      kind: "activity",
+      phase: p,
+      ...(step && enabled ? { step } : {}),
+      ...(p !== "idle" && percent != null ? { percent, estimated: plan == null } : {}),
+      ...(edited.size ? { changed: edited.size } : {}),
+      say: p === "idle" ? "" : step || say,
+      ...(p !== "idle" ? { detail: formatStatus({ step, phase, plan, estimate }) } : {}),
+    });
   }
 
   function reset() {
@@ -136,7 +168,9 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    resetAppEvents();
     sync(ctx);
+    if (ctx.hasUI) emitMode(pi, ctx);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {

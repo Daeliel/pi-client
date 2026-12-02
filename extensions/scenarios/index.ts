@@ -128,7 +128,8 @@ const ScenarioSchema = Type.Object({
     description: "Relative path to the runnable test you will create (e.g. .pi/scenarios/save-state.spec.ts).",
   }),
   kind: Type.Union([Type.Literal("web"), Type.Literal("api"), Type.Literal("script")], {
-    description: "web = Playwright, api = pytest, script = configured script runner (default: python).",
+    description:
+      "web = a page in a browser (Playwright), api = an HTTP service (pytest), script = anything else, such as a command-line tool: a .js/.mjs/.ts spec runs with node --test, a .py spec with python (or the configured script runner).",
   }),
 });
 

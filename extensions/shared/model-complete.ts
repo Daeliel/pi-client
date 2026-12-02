@@ -21,6 +21,20 @@ type OneShotContext = {
 
 type CompleteSimpleFn = (m: AnyModel, c: OneShotContext, o?: Record<string, unknown>) => Promise<unknown>;
 
+/** Room a thinking model gets on top of the answer, so the thinking does not eat the answer. */
+export const THINKING_ROOM = 6000;
+
+/**
+ * The output budget for a one-shot answer of about `answer` tokens. A model that reasons spends
+ * part of its output budget thinking first; with only the answer's size it can run out before
+ * writing a word (an empty reply). It gets THINKING_ROOM more, within the model's own limit.
+ */
+export function answerBudget(model: { reasoning?: boolean; maxTokens?: number }, answer: number): number {
+  if (!model?.reasoning) return answer;
+  const total = answer + THINKING_ROOM;
+  return typeof model.maxTokens === "number" && model.maxTokens > 0 ? Math.max(answer, Math.min(total, model.maxTokens)) : total;
+}
+
 /**
  * One-shot completion on a model that is NOT the session model.
  *
@@ -36,7 +50,7 @@ export async function completeVision(
   images: VisionImageContent[],
   opts?: { signal?: AbortSignal; maxTokens?: number },
 ): Promise<VisionCompleteResult> {
-  const maxTokens = opts?.maxTokens ?? 600;
+  const maxTokens = answerBudget(model, opts?.maxTokens ?? 600);
   const signal = opts?.signal;
   // WebP goes as PNG: a llama.cpp vision model rejects the whole request otherwise.
   const parts = await Promise.all(images.map((img) => pngPart(img)));
@@ -70,6 +84,8 @@ export async function completeVision(
     const text = extractText(response);
     const stop = (response as { stopReason?: string; errorMessage?: string }) ?? {};
     if (stop.stopReason === "error") return { ok: false, text, error: stop.errorMessage ?? "model error" };
+    // A thinking model that used the whole budget thinking returns no text: that is no answer, not an empty one.
+    if (!text.trim()) return { ok: false, text, error: stop.stopReason === "length" ? "the model ran out of room before answering" : "the model returned no text" };
     return { ok: true, text };
   } catch (e: unknown) {
     return { ok: false, text: "", error: e instanceof Error ? e.message : String(e) };

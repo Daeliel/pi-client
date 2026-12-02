@@ -204,6 +204,11 @@ export default function (pi: ExtensionAPI) {
   /** Run-end notification held back briefly: a dialog may follow. */
   let pending: NodeJS.Timeout | null = null;
   let promptTimer: NodeJS.Timeout | null = null;
+
+  /** Desktop notices are for the terminal: an app running Pi in RPC mode sends its own. */
+  function desktopNotices(ctx: ExtensionContext): boolean {
+    return config.enabled && ctx.hasUI && ctx.mode !== "rpc";
+  }
   /** A run that just ended was long — the user is likely away. */
   let awayAfterRun = false;
 
@@ -250,7 +255,7 @@ export default function (pi: ExtensionAPI) {
       announced = false;
       return;
     }
-    if (!config.enabled || !ctx.hasUI || started === null) return;
+    if (!desktopNotices(ctx) || started === null) return;
     awayAfterRun = isLong(started);
     if (event.aborted || !awayAfterRun) return;
     const autopilot = autopilotAtStart ? (apRunning(ctx) ? "running" : "ended") : "none";
@@ -263,7 +268,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("ui_prompt_start", async (event, ctx) => {
-    if (!config.enabled || !ctx.hasUI) return;
+    if (!desktopNotices(ctx)) return;
     const what = clip(`Waiting for you: ${(event.title ?? "a question").split("\n")[0]!.trim()}`);
     // The run ended in this dialog (playtest's verdict, a gate's question): one notification, naming it.
     // Another extension's agent_settled may open it before ours runs, or after.

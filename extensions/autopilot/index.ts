@@ -893,7 +893,7 @@ export default function (pi: ExtensionAPI) {
       if (!run || run.status !== "running") return { content: [{ type: "text", text: "No autopilot run is active." }], details: {}, isError: true };
       const state = reconcile(ctx);
       const open = state ? openInRun(state.items).filter((i) => i.id !== run!.current) : [];
-      if (open.length > 0) return { content: [{ type: "text", text: buildFinishCheck(open) }], details: { done: false } };
+      if (open.length > 0) return { content: [{ type: "text", text: buildFinishCheck(open, run.current ?? null) }], details: { done: false } };
       finishRequested = true;
       return {
         content: [{ type: "text", text: "Noted. When you stop, autopilot proves the current item and re-checks every done item before finishing the run." }],
