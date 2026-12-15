@@ -59,6 +59,17 @@ describe("live models", () => {
     assert.equal(exact.contextWindow, 65536, "no limits from the server: the template's");
   });
 
+  it("an eyes row asks for no thinking, so its description is not spent on thinking", () => {
+    const p = liveProviders({ providers: { lab: { ...MODELS_JSON.providers.lab, compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { reasoning_effort: { $var: "thinking.effort" } } } } } })[0]!;
+    const eyes = toModelConfig({ id: "gemma-4-31b-q4", capabilities: ["text", "see"], role: "eyes" }, p) as unknown as Record<string, unknown>;
+    assert.deepEqual(eyes.input, ["text", "image"]);
+    assert.equal(eyes.reasoning, true, "pi-ai sends chat_template_kwargs only for reasoning models");
+    assert.deepEqual(eyes.compat, { thinkingFormat: "chat-template", chatTemplateKwargs: { enable_thinking: false } }, "the main model's kwargs are not sent to the eyes");
+
+    const main = toModelConfig({ id: "ergo-upstream-gguf-q2", capabilities: ["text"], role: "main" }, p) as unknown as Record<string, unknown>;
+    assert.deepEqual((main.compat as Record<string, unknown>).chatTemplateKwargs, { reasoning_effort: { $var: "thinking.effort" } }, "the main model keeps the provider's");
+  });
+
   it("a default model named with its provider is the same model", () => {
     assert.equal(bareModelId("local-gpu", "local-gpu/qwen3.6-27b"), "qwen3.6-27b");
     assert.equal(bareModelId("local-gpu", "qwen3.6-27b"), "qwen3.6-27b");

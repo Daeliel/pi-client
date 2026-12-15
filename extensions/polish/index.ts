@@ -52,10 +52,12 @@ import { registerOnceModifier } from "../shared/once";
 import { detectStacks, isWebPath } from "../shared/stack-detect";
 import { withGateWorkingMessage } from "../shared/working-status";
 import { syncOwnedTools } from "../shared/tool-activation";
-import { playtestOn } from "../shared/playtest";
+import { checksOff } from "../shared/playtest";
 import { autopilotRunning } from "../plan/marks";
+import { setLooksRunner, type LooksOutcome } from "../shared/looks";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { ChangeWindow, newPaths, watchShellRuns } from "../shared/changes";
+import { setStatusPart } from "../shared/status-line";
 
 const STATE_TYPE = "foundation-polish-state";
 const WIDGET_KEY = "polish";
@@ -69,7 +71,7 @@ interface PersistedState {
 /** Per-user-prompt bookkeeping. Reset whenever a real (non-extension) prompt arrives. */
 interface TaskState {
   level: PolishLevel;
-  source: "once" | "session" | "config" | "auto";
+  source: "once" | "session" | "config" | "auto" | "autopilot";
   reason: string;
   /** "make it look good" — every surface is fair game. */
   vague: boolean;
@@ -192,11 +194,11 @@ export default function (pi: ExtensionAPI) {
   function setStatus(ctx: ExtensionContext, detail?: string) {
     if (!ctx.hasUI) return;
     if (!task || !cfg(ctx).enabled) {
-      ctx.ui.setStatus("polish", undefined);
+      setStatusPart(ctx.ui, "polish", undefined);
       return;
     }
-    const base = `polish: ${task.level}${task.source === "auto" ? " (auto)" : task.source === "once" ? " (once)" : ""}`;
-    ctx.ui.setStatus("polish", detail ? `${base} · ${detail}` : base);
+    const base = task.source === "autopilot" ? "how it looks" : `polish: ${task.level}${task.source === "auto" ? " (auto)" : task.source === "once" ? " (once)" : ""}`;
+    setStatusPart(ctx.ui, "polish", detail ? `${base} · ${detail}` : base);
   }
 
   function setWidget(ctx: ExtensionContext, lines: string[] | undefined) {
@@ -206,7 +208,10 @@ export default function (pi: ExtensionAPI) {
 
   /** Widget + footer for a pass in progress. */
   function showPass(ctx: ExtensionContext, surface: Surface, passNumber: number, cap: number, weaknesses: OpenWeakness[] | null, scopeSize: number) {
-    const head = `Polish · ${task?.level} · pass ${passNumber}/${cap} on "${surface.name}" · ${scopeSize} surface${scopeSize === 1 ? "" : "s"} in scope`;
+    const head =
+      task?.source === "autopilot"
+        ? `How it looks · pass ${passNumber}/${cap} on "${surface.name}"`
+        : `Polish · ${task?.level} · pass ${passNumber}/${cap} on "${surface.name}" · ${scopeSize} surface${scopeSize === 1 ? "" : "s"} in scope`;
     const body =
       weaknesses === null
         ? "  waiting for the model to name the three weakest things (polish_report)"
@@ -303,7 +308,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
     resetGateClaim();
     configCache = null;
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     const config = cfg(ctx);
     if (!config.enabled) {
       setStatus(ctx);
@@ -367,7 +372,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     const config = cfg(ctx);
     if (!config.enabled) return;
 
@@ -410,12 +415,58 @@ export default function (pi: ExtensionAPI) {
   // ---------- the gate ----------
 
   pi.on("agent_end", async (_event, ctx) => {
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     // An autopilot run owns the follow-ups: polish passes here kept it from ever proving
-    // the item it had just built (one surface after another, for an hour).
+    // the item it had just built (one surface after another, for an hour). Autopilot calls
+    // the looks runner below when a moment closes instead.
     if (autopilotRunning(ctx.cwd, loadPlanConfig(ctx.cwd).blueprintPath)) return;
+    await gate(ctx);
+  });
+
+  // How it looks, for autopilot: a pass on the screens changed since the last one, at the
+  // run's level. Returns whether a pass was queued (autopilot then waits for that turn).
+  setLooksRunner(async (ctx, req) => {
     const config = cfg(ctx);
-    if (!config.enabled || !task) return;
+    const outcome = () => ({
+      queued: false,
+      raw: inventory.surfaces.filter((s) => s.status === "raw").map((s) => s.name),
+      passes: Object.values(task?.passesBySurface ?? {}).reduce((a, b) => a + b, 0),
+    });
+    if (checksOff() || !config.enabled) return outcome();
+    if (!task || task.source !== "autopilot" || task.reason !== req.moment || task.level !== req.level) {
+      task = freshTask(req.level, "autopilot", req.moment);
+      reloadInventory(ctx);
+      const scope = computeScope();
+      if (!scope || scope.size === 0) task.vague = true; // screens not mapped to files yet: all of them
+      task.plannedNotice = true; // autopilot's footer says what is running
+    }
+    let message: PassMessage | undefined;
+    handBack = (m) => {
+      message = m;
+    };
+    try {
+      const queued = await gate(ctx);
+      return { ...outcome(), queued, message: message as LooksOutcome["message"] };
+    } finally {
+      handBack = null;
+    }
+  });
+
+  /**
+   * Where a pass's message goes: normally a follow-up; for autopilot's looks runner it is
+   * handed back, and autopilot sends it once Pi has settled.
+   */
+  type PassMessage = Parameters<typeof pi.sendUserMessage>[0];
+  let handBack: ((m: PassMessage) => void) | null = null;
+  function sendPass(m: PassMessage) {
+    if (handBack) handBack(m);
+    else pi.sendUserMessage(m, { deliverAs: "followUp" });
+  }
+
+  /** One polish turn. True when a pass was queued as a follow-up. */
+  async function gate(ctx: ExtensionContext): Promise<boolean> {
+    const config = cfg(ctx);
+    if (!config.enabled || !task) return false;
     const level = task.level;
     const cap = config.passes[level];
     if (cap === 0) {
@@ -430,7 +481,7 @@ export default function (pi: ExtensionAPI) {
         persist();
       }
       changes.restart(ctx.cwd);
-      return;
+      return false;
     }
     const elsewhere = newPaths(ctx.cwd, changedUiFiles, changes.changed().filter(isPolishableUiFile));
     for (const f of elsewhere) changedUiFiles.add(f);
@@ -438,11 +489,11 @@ export default function (pi: ExtensionAPI) {
       editSerial += 1;
       persist();
     }
-    if (changedUiFiles.size === 0) return;
-    if (isGateClaimed()) return; // verify/scenarios/QA is red or waiting — not our turn
-    if (ctx.signal?.aborted) return;
+    if (changedUiFiles.size === 0) return false;
+    if (isGateClaimed()) return false; // verify/scenarios/QA is red or waiting — not our turn
+    if (ctx.signal?.aborted) return false;
 
-    await withGateWorkingMessage(ctx, "Polish pass — inference idle", async () => {
+    return withGateWorkingMessage(ctx, task.source === "autopilot" ? "How it looks — inference idle" : "Polish pass — inference idle", async (): Promise<boolean> => {
       reloadInventory(ctx);
       if (inventory.surfaces.length === 0) {
         const app = upsertSurface(inventory, "App", loadScenariosConfig(ctx.cwd).qaShot.urlPath || "/");
@@ -461,7 +512,7 @@ export default function (pi: ExtensionAPI) {
           );
         }
         finishTask(ctx, false);
-        return;
+        return false;
       }
 
       const inScope = scope ? inventory.surfaces.filter((s) => scope.has(s.id)) : inventory.surfaces;
@@ -482,7 +533,7 @@ export default function (pi: ExtensionAPI) {
         const surface = pickNextSurface(inventory, level, task!.stopped, scope);
         if (!surface) {
           finishTask(ctx, true);
-          return;
+          return false;
         }
         const done = task!.passesBySurface[surface.id] ?? 0;
 
@@ -505,10 +556,11 @@ export default function (pi: ExtensionAPI) {
         }
 
         const sent = await runPass(ctx, config, surface, done + 1, cap, inScope.length);
-        if (sent) return;
+        if (sent) return true;
       }
+      return false;
     });
-  });
+  }
 
   function finishTask(ctx: ExtensionContext, report: boolean) {
     changedUiFiles.clear();
@@ -608,7 +660,7 @@ export default function (pi: ExtensionAPI) {
             );
             const text = buildExternalFixPrompt({ ...promptOpts, weaknesses: surface.open, criticModel: criticName });
             const content = await presentVisionToSession(ctx, text, images, [path.join(ctx.cwd, shotRel)]);
-            pi.sendUserMessage(content, { deliverAs: "followUp" });
+            sendPass(content);
             return true;
           }
         }
@@ -628,9 +680,9 @@ export default function (pi: ExtensionAPI) {
     const text = buildSelfCritiquePrompt(promptOpts);
     if (images.length > 0 && !promptOpts.blind) {
       const content = await presentVisionToSession(ctx, text, images, [path.join(ctx.cwd, shotRel)]);
-      pi.sendUserMessage(content, { deliverAs: "followUp" });
+      sendPass(content);
     } else {
-      pi.sendUserMessage(text, { deliverAs: "followUp" });
+      sendPass(text);
     }
     return true;
   }

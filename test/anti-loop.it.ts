@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import antiLoopExt from "../extensions/anti-loop/index";
-import { call, createHarness, fauxAssistantMessage, fauxText, fauxThinking, reply, seenBy } from "./harness";
+import { call, createHarness, fauxAssistantMessage, fauxText, fauxThinking, reply, seenBy, writeProjectConfig } from "./harness";
 
 const truncated = (text = "Let me think about this very long plan") =>
   fauxAssistantMessage(text, { stopReason: "length" });
@@ -279,6 +279,7 @@ describe("anti-loop user-help trigger", () => {
     const h = await createHarness({ extensions: [antiLoopExt], files: { "a.js": "a" } });
     try {
       await h.session.prompt("/stuck");
+      await h.settle(); // newer Pi returns from a command before the turn it started is over
       let answered = "";
       h.faux.setResponses([
         () => {
@@ -323,6 +324,56 @@ describe("anti-loop user-help trigger", () => {
       await h.settle();
       assert.match(jumpIn, /it breaks on the settings tab/);
       assert.match(jumpIn, /ANTI-LOOP user-help/, "the reply to the jump-in message is in user-help mode");
+    } finally {
+      h.dispose();
+    }
+  });
+});
+
+describe("anti-loop: shell commands get a time limit", () => {
+  it("a command with no timeout is stopped at the default, and the model is told what to do instead", async () => {
+    const h = await createHarness({ extensions: [antiLoopExt] });
+    try {
+      writeProjectConfig(h.cwd, "anti-loop.config.json", { shellTimeoutSec: 1 });
+      let result = "";
+      h.faux.setResponses([
+        call("bash", { command: `node -e "setTimeout(() => {}, 8000)"` }),
+        (c) => {
+          const last = seenBy(c).last as { content?: Array<{ type: string; text?: string }> };
+          result = (last.content ?? []).map((b) => b.text ?? "").join("\n");
+          return reply("ok");
+        },
+        reply("unused"),
+      ]);
+      const started = Date.now();
+      await h.session.prompt("wait for it");
+      await h.settle();
+      assert.ok(Date.now() - started < 7000, "stopped long before the command would end");
+      assert.match(result, /timed out after 1/i);
+      assert.match(result, /default time limit \(1 s; Pi itself has none\).*timeout set in seconds.*narrow it to the project folder/s);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a timeout the model gave is kept", async () => {
+    const h = await createHarness({ extensions: [antiLoopExt] });
+    try {
+      writeProjectConfig(h.cwd, "anti-loop.config.json", { shellTimeoutSec: 1 });
+      let result = "";
+      h.faux.setResponses([
+        call("bash", { command: `node -e "setTimeout(() => console.log('done'), 1500)"`, timeout: 20 }),
+        (c) => {
+          const last = seenBy(c).last as { content?: Array<{ type: string; text?: string }> };
+          result = (last.content ?? []).map((b) => b.text ?? "").join("\n");
+          return reply("ok");
+        },
+        reply("unused"),
+      ]);
+      await h.session.prompt("run it");
+      await h.settle();
+      assert.match(result, /done/);
+      assert.doesNotMatch(result, /time limit/);
     } finally {
       h.dispose();
     }

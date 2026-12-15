@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildCaptionRequest, formatRelayedMessage, rankRelayCandidates, inputImagesToRelay, listVisionChoices, pickRelayModel, relayWanted, serverUp, sessionSeesImages, whereServed } from "./vision-relay";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildCaptionRequest, formatRelayedMessage, rankRelayCandidates, inputImagesToRelay, listVisionChoices, pickRelayModel, relayToolImages, relayWanted, serverUp, sessionSeesImages, whereServed } from "./vision-relay";
 
 describe("formatRelayedMessage", () => {
   it("keeps the intro and adds a labeled description instead of image parts", () => {
@@ -50,6 +53,28 @@ describe("sessionSeesImages", () => {
   it("is false for text-only session models", () => {
     const ctx = fakeCtx({ session: { provider: "local", id: "coder", image: false }, vision: ["local/vl"] });
     assert.equal(sessionSeesImages(ctx), false);
+  });
+});
+
+describe("relayToolImages", () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "relay-tool-"));
+  fs.writeFileSync(path.join(cwd, "vision.config.json"), JSON.stringify({ enabled: true, relayModel: "", overrideModelVision: false }));
+  const ctx = (image: boolean) => ({ ...(fakeCtx({ session: { provider: "gateway", id: "ergo", image }, vision: [] }) as object), cwd }) as never;
+  const readResult = [{ type: "text", text: "Read image file [image/jpeg]" }, { type: "image", mimeType: "image/jpeg", data: "abc" }];
+
+  it("leaves results without images, and models that see, alone", async () => {
+    assert.equal(await relayToolImages(ctx(false), [{ type: "text", text: "plain" }]), undefined);
+    assert.equal(await relayToolImages(ctx(true), readResult, "shot.jpg"), undefined);
+  });
+
+  it("takes the image out for a text-only model, and says why when nothing can describe it", async () => {
+    const parts = await relayToolImages(ctx(false), readResult, "shot.jpg");
+    assert.ok(parts);
+    assert.ok(parts.every((p) => p.type === "text"), "no image goes to the text-only model");
+    const text = parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    assert.match(text, /Read image file/);
+    assert.match(text, /shot\.jpg/);
+    assert.match(text, /no vision-capable/);
   });
 });
 
@@ -107,6 +132,16 @@ describe("auto-pick and cloud hosts", () => {
     const picked = await pickRelayModel(ctx, "", up);
     assert.equal(picked.model, null);
     assert.match(picked.reason ?? "", /cloud hosts \(bedrock\/claude\).*\/vision/);
+  });
+
+  it("a text-only model on a gateway gets that gateway's eyes, even when other servers list vision models first", async () => {
+    const lan = (last: number, port: number) => `http://${[192, 168, 1, last].join(".")}:${port}/v1`;
+    const ctx = withUrls("gateway/ergo-upstream-gguf-q2", {
+      "lan-89/qwen3.8-flash-next-iq3_s": lan(89, 8080),
+      "lan-215/qwen3.6-27b-q6-dflash": lan(215, 8080),
+      "gateway/gemma-4-31b-q4": lan(64, 18000),
+    });
+    assert.equal((await pickRelayModel(ctx, "", up)).model?.id, "gemma-4-31b-q4");
   });
 
   it("prefers a local or network model over a cloud one, and uses a cloud one the user named", async () => {

@@ -4,12 +4,23 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { tryClaimGate } from "../shared/gate-orchestrator";
 import { registerOnceModifier } from "../shared/once";
-import { armPlaytestOnce, endPlaytestOnce, GATED_TOOLS, playtestOn, playtestSession, setPlaytestSession } from "../shared/playtest";
+import {
+  armPlaytestOnce,
+  checksOff,
+  DRAFT_RUN_TOOLS,
+  draftRunOn,
+  endPlaytestOnce,
+  GATED_TOOLS,
+  playtestOn,
+  playtestSession,
+  setPlaytestSession,
+} from "../shared/playtest";
 import { readBlueprint, setMark, writeBlueprint } from "../plan/blueprint";
 import { loadConfig as loadPlanConfig } from "../plan/config";
 import { activeItems, autopilotRunning, clearActive } from "../plan/marks";
 import { answerOffer, loadPlaytestConfig, notePlaytestOn, OFFER_AFTER, saveDefault, type Scope } from "./default";
 import { wordCompletions } from "../shared/completions";
+import { someoneThere } from "../shared/attended";
 
 /**
  * Playtest mode: no gates, no tests. The model builds what it is asked, then hands over —
@@ -75,11 +86,14 @@ export default function (pi: ExtensionAPI) {
   function syncTools() {
     if (playtestSession() !== saved) persist();
     const active = pi.getActiveTools();
-    if (playtestOn()) {
-      const keep = active.filter((t) => !GATED_TOOLS.has(t));
-      for (const t of active) if (GATED_TOOLS.has(t)) hidden.add(t);
-      if (!keep.includes("hand_over")) keep.push("hand_over");
-      if (keep.length !== active.length || !active.includes("hand_over")) pi.setActiveTools(keep);
+    if (checksOff()) {
+      // A Draft run hides the checks too (verify's tool has no owner sync), but keeps its own
+      // run tools, and hands over only once, at the end — so no hand_over while it builds.
+      const gated = (t: string) => GATED_TOOLS.has(t) && !(draftRunOn() && DRAFT_RUN_TOOLS.has(t));
+      const keep = active.filter((t) => !gated(t) && (playtestOn() || t !== "hand_over"));
+      for (const t of active) if (gated(t)) hidden.add(t);
+      if (playtestOn() && !keep.includes("hand_over")) keep.push("hand_over");
+      if (keep.length !== active.length || keep.some((t, i) => t !== active[i])) pi.setActiveTools(keep);
       return;
     }
     // Owners re-sync their own tools on their next input; verify's tool has no sync, so give everything back.
@@ -130,10 +144,16 @@ export default function (pi: ExtensionAPI) {
 
   // The shell is not gated like the tools are: running the suite or a debug spec is checking.
   pi.on("tool_call", async (event) => {
-    if (!playtestOn() || testsAllowed) return;
+    if (!checksOff() || testsAllowed) return;
     if (event.toolName !== "bash" && event.toolName !== "powershell") return;
     const command = "input" in event && typeof (event.input as { command?: unknown }).command === "string" ? (event.input as { command: string }).command : "";
     if (!TEST_COMMAND.test(command)) return;
+    if (!playtestOn()) {
+      return {
+        block: true,
+        reason: "AUTOPILOT DRAFT: no test runs — this run builds without checks, and the user tries it at the end. Build the item, then stop.",
+      };
+    }
     return {
       block: true,
       reason:
@@ -170,7 +190,7 @@ export default function (pi: ExtensionAPI) {
     if (!handover) return;
     const h = handover;
     handover = null;
-    if (!ctx.hasUI) return;
+    if (!someoneThere(ctx)) return;
     const title = `Ready to test\n\n${formatHandover(h)}`;
     emitApp(pi, ctx, {
       kind: "ask",

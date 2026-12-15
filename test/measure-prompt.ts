@@ -14,6 +14,10 @@ import polish from "../extensions/polish/index";
 import expand from "../extensions/expand/index";
 import once from "../extensions/once/index";
 import visionRelay from "../extensions/vision-relay/index";
+import video from "../extensions/video/index";
+import claudeWorker from "../extensions/claude-worker/index";
+import show from "../extensions/show/index";
+import worker from "../extensions/worker/index";
 import plan from "../extensions/plan/index";
 import status from "../extensions/status/index";
 import autopilot from "../extensions/autopilot/index";
@@ -27,7 +31,7 @@ import { createHarness, reply, seenBy, writeProjectConfig } from "./harness";
 
 const h = await createHarness({
   // Every extension in package.json's "pi.extensions", in that order (a test keeps the two in step).
-  extensions: [guard, antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, playtest, notify, complaints, liveModels, compaction, contextBudget],
+  extensions: [guard, antiLoop, verify, scenarios, browser, projectContext, research, release, polish, expand, plan, status, autopilot, once, visionRelay, video, playtest, notify, complaints, liveModels, compaction, contextBudget, claudeWorker, worker, show],
   ui: {},
   files: { "package.json": JSON.stringify({ scripts: { dev: "vite" } }), "index.html": "<html></html>" },
 });

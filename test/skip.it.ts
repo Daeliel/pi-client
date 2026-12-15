@@ -46,13 +46,14 @@ describe("/skip", () => {
         reply("unused"),
       ]);
 
-      const started = Date.now();
       const build = h.session.prompt("make a.app");
       await waitFor(() => runs() === 1, 15000); // the gate is now inside the slow scenario
+      // Timed from here, not from the prompt: on a busy machine starting up alone can take seconds.
+      const scenarioStarted = Date.now();
       await h.session.prompt("/skip");
       await build;
       await h.settle();
-      assert.ok(Date.now() - started < 2900, "the slow scenario was stopped, not waited for");
+      assert.ok(Date.now() - scenarioStarted < 2500, "the slow scenario was stopped, not waited for");
       await new Promise((r) => setTimeout(r, 3500));
       assert.ok(!fs.existsSync(path.join(h.cwd, "survived.txt")), "the scenario process itself was killed, not just its shell");
       assert.equal(h.userMessages().filter((m) => m.startsWith("Acceptance scenarios failed")).length, 0, "no follow-up after /skip");

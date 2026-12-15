@@ -72,6 +72,62 @@ export function testResultsDir(cwd: string, config: ScenariosConfig): string {
   return path.join(configDir, "test-results");
 }
 
+/** Where a failed scenario's evidence is kept: Playwright empties test-results on every run. */
+export function failureDir(cwd: string, config: ScenariosConfig, scenarioId: string): string {
+  return path.join(cwd, config.scenariosDir, "failures", scenarioId.replace(/[^\w.-]+/g, "-") || "scenario");
+}
+
+export interface KeptFailure {
+  /** Project-relative, forward slashes. */
+  dir: string;
+  screenshots: string[];
+  /** Playwright's error-context.md (the page at the failure), when it wrote one. */
+  errorContext?: string;
+}
+
+/**
+ * Each scenario is its own Playwright run, and Playwright empties its output folder at the start
+ * of every run — so the next scenario deleted the last one's screenshot and error-context.md, and
+ * the report pointed at files that were gone (a model then went searching the disk for them).
+ * Copy them out now; a scenario that passes drops its old evidence. Null when nothing was written.
+ */
+export function keepFailureArtifacts(cwd: string, config: ScenariosConfig, scenarioId: string, failed: boolean): KeptFailure | null {
+  const dest = failureDir(cwd, config, scenarioId);
+  fs.rmSync(dest, { recursive: true, force: true });
+  const src = testResultsDir(cwd, config);
+  if (!failed || !fs.existsSync(src) || fs.readdirSync(src).length === 0) return null;
+  fs.mkdirSync(dest, { recursive: true });
+  fs.cpSync(src, dest, { recursive: true });
+  const screenshots: string[] = [];
+  let contextFile: string | undefined;
+  walkFiles(dest, (file) => {
+    if (/\.(png|jpe?g)$/i.test(file)) screenshots.push(file);
+    if (!contextFile && path.basename(file) === "error-context.md") contextFile = file;
+  });
+  let errorContext: string | undefined;
+  try {
+    errorContext = contextFile ? fs.readFileSync(contextFile, "utf8") : undefined;
+  } catch {
+    /* evidence without the notes */
+  }
+  return { dir: path.relative(cwd, dest).replace(/\\/g, "/"), screenshots, errorContext };
+}
+
+/** Paths into test-results in a run's output, pointed at where the evidence is kept instead. */
+export function repointArtifactPaths(output: string, cwd: string, config: ScenariosConfig, keptDir: string): string {
+  const src = testResultsDir(cwd, config);
+  const forms = [src, path.relative(cwd, src)].filter(Boolean);
+  let out = output;
+  for (const form of forms) {
+    const pattern = form
+      .split(/[\\/]+/)
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[\\\\/]+");
+    out = out.replace(new RegExp(pattern, "gi"), keptDir);
+  }
+  return out;
+}
+
 /** Wipe Playwright artifact dir before a run (avoids disk bloat). */
 export function pruneTestResults(cwd: string, config: ScenariosConfig): void {
   const dir = testResultsDir(cwd, config);

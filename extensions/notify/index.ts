@@ -236,6 +236,12 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_start", async (_event, ctx) => {
     settling = false;
+    // Work started again within the grace (autopilot's next item, a gate's follow-up): the
+    // "done" notice for the run before would be wrong.
+    if (pending) {
+      clearTimeout(pending);
+      pending = null;
+    }
     if (runStart !== null) return;
     config = loadConfig(ctx.cwd);
     runStart = Date.now();

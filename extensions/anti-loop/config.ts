@@ -35,6 +35,12 @@ export interface AntiLoopConfig {
   churnNotifyAfterFruitless: number;
   /** Backstop: different calls with no edit at all before the notify, however productive. 0 disables. */
   churnNotifyAfterUniqueTools: number;
+  /**
+   * Time limit, in seconds, for a shell command the model gave none: Pi's own bash and
+   * powershell tools have no default, so one stuck command (a search of the whole disk, a dev
+   * server in the foreground) hangs the session until someone presses Esc. 0 disables.
+   */
+  shellTimeoutSec: number;
 }
 
 export const DEFAULT_CONFIG: AntiLoopConfig = {
@@ -50,6 +56,7 @@ export const DEFAULT_CONFIG: AntiLoopConfig = {
   userHelp: true,
   churnNotifyAfterFruitless: 5,
   churnNotifyAfterUniqueTools: 30,
+  shellTimeoutSec: 600,
 };
 
 function readJson(file: string): Partial<AntiLoopConfig> | null {

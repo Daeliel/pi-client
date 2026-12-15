@@ -8,6 +8,7 @@ import { rereadDue, runReread } from "./reread";
 import { loadConfig, persistProjectConfig, type PlanConfig } from "./config";
 import { autopilotRunning, clearActive, markActive } from "./marks";
 import { buildMomentCheckPrompt, markAsked, momentContext, pendingMoments, recordCheck, screenCheck } from "./moment-check";
+import { loadVideoConfig } from "../shared/video";
 import { isGateClaimed, tryClaimGate } from "../shared/gate-orchestrator";
 import { planSummary } from "./summary";
 import { itemContext, parseExperience } from "./walkthrough";
@@ -19,7 +20,10 @@ import { loadConfig as loadResearchConfig } from "../research/config";
 import { loadConfig as loadScenariosConfig } from "../scenarios/config";
 import { loadVisionImages } from "../scenarios/vision";
 import { presentVisionToSession } from "../shared/vision-relay";
-import { playtestOn } from "../shared/playtest";
+import { checksOff } from "../shared/playtest";
+import { casesProblems, effortInPlay } from "../autopilot/effort";
+import { loadConfig as loadAutopilotConfig } from "../autopilot/config";
+import { someoneThere } from "../shared/attended";
 
 /**
  * plan — the project's plan (blueprint): written from whatever the user gives, checked for
@@ -61,14 +65,14 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_end", async (_event, ctx) => {
     const config = cfg(ctx);
     if (!config.enabled || ctx.signal?.aborted || isGateClaimed() || autopilotRunning(ctx.cwd, config.blueprintPath)) return;
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
 
     const pending = pendingMoments(ctx.cwd, config)[0];
     if (!pending) return;
     const c = momentContext(ctx.cwd, config, pending.id);
     if (!c || !tryClaimGate("plan")) return;
     markAsked(ctx.cwd, config, pending.id);
-    pi.sendUserMessage(buildMomentCheckPrompt(c.moment, c.items, c.exp, c.points, isBlind(ctx)), { deliverAs: "followUp" });
+    pi.sendUserMessage(buildMomentCheckPrompt(c.moment, c.items, c.exp, c.points, isBlind(ctx), loadVideoConfig(ctx.cwd).enabled), { deliverAs: "followUp" });
   });
 
   pi.registerTool({
@@ -82,20 +86,31 @@ export default function (pi: ExtensionAPI) {
       narration: Type.String({ description: "What the person sees and what happens when they do each thing — from the code as it is now." }),
       differences: Type.Array(Type.String(), { description: "Each difference from the moment's fields or the source's words. Empty if none." }),
       screenshot: Type.Optional(Type.String({ description: "Project path of a screenshot of this moment." })),
+      look_for: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "What the person needs to see, in plain visual words a stranger could check (colour, shape, text, place) — not the plan's names for it.",
+        }),
+      ),
+      recording: Type.Optional(
+        Type.String({ description: "Project path of a short video of the person doing this moment. Lets the look check what they do, the feedback and what comes next." }),
+      ),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const config = cfg(ctx);
       const id = params.moment.trim().toUpperCase();
       const c = momentContext(ctx.cwd, config, id);
       if (!c) return { content: [{ type: "text", text: `No moment ${params.moment} in the walkthrough.` }], details: { ok: false }, isError: true };
-      const screen = params.screenshot ? await screenCheck(ctx, params.screenshot, c.moment) : { skipped: "no screenshot given" };
+      const screen =
+        params.screenshot || params.recording
+          ? await screenCheck(ctx, { screenshot: params.screenshot, recording: params.recording, lookFor: params.look_for }, c.moment)
+          : { skipped: "no screenshot given" };
       recordCheck(ctx.cwd, config, id, params.differences.length, "answers" in screen ? "answered" : /see images/.test(screen.skipped) ? "no vision model" : "no screenshot");
       const parts = [
         params.differences.length
           ? `Differences you found (${params.differences.length}):\n${params.differences.map((d) => `  - ${d}`).join("\n")}`
           : "You found no differences between the code and the plan.",
         "answers" in screen
-          ? `${screen.answers}\n\nCompare these with ${id}'s fields: anything the person needs that this look could not get from the screen ("cannot tell", or a wrong answer) is missing from the screen.`
+          ? `${screen.answers}\n\nCompare these with ${id}'s fields. "not shown", or a wrong answer, means the person cannot get it from the screen: a gap. "unclear" means it is there but hard to read: a gap too when the person needs it at a glance.`
           : `Screen check skipped: ${screen.skipped}.`,
         `For every difference and every gap, add an item to the current tier of the blueprint (\`· moment: ${id}\`, serving the same points) — or fix it now if it is small. Then continue.`,
       ];
@@ -147,7 +162,7 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const config = cfg(ctx);
       setOffered(true);
-      if (!ctx.hasUI) {
+      if (!someoneThere(ctx)) {
         syncPlanTools(pi, ctx);
         return {
           content: [{ type: "text", text: `Ask the user in chat whether to plan first (${params.reason}); if they agree, call write_blueprint.` }],
@@ -267,6 +282,8 @@ export default function (pi: ExtensionAPI) {
       }
       const result = checkPlan(ctx.cwd, config);
       if (!result.parsed) return { content: [{ type: "text", text: result.problems[0]! }], details: { ok: false }, isError: true };
+      // Effort Best/Ultra: items a person uses say which deeper cases they handle (DESIGN 7a).
+      result.problems.push(...casesProblems(result.parsed.items, effortInPlay(ctx.cwd, config.blueprintPath, loadAutopilotConfig(ctx.cwd).effort)));
       if (result.problems.length > 0) {
         return { content: [{ type: "text", text: `Plan problems:\n- ${result.problems.join("\n- ")}` }], details: { ok: false, problems: result.problems } };
       }

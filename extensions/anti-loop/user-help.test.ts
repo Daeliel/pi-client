@@ -21,9 +21,8 @@ describe("isEditTool", () => {
 });
 
 describe("lastRecoveryUsesUserHelp", () => {
-  it("uses user-help on the last repeat/thinking/stuck recovery", () => {
+  it("uses user-help on the last repeat/stuck recovery", () => {
     assert.equal(lastRecoveryUsesUserHelp("repeat", 2, 2), true);
-    assert.equal(lastRecoveryUsesUserHelp("thinking", 2, 2), true);
     assert.equal(lastRecoveryUsesUserHelp("stuck", 2, 2), true);
   });
 
@@ -31,7 +30,8 @@ describe("lastRecoveryUsesUserHelp", () => {
     assert.equal(lastRecoveryUsesUserHelp("repeat", 1, 2), false);
   });
 
-  it("does not swap truncation or ghost recoveries", () => {
+  it("does not swap truncation, ghost or thinking recoveries: the model knows its next step", () => {
+    assert.equal(lastRecoveryUsesUserHelp("thinking", 2, 2), false);
     assert.equal(lastRecoveryUsesUserHelp("truncation", 2, 2), false);
     assert.equal(lastRecoveryUsesUserHelp("ghost", 2, 2), false);
   });

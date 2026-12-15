@@ -16,6 +16,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     reportConfigErrors(ctx);
     if (!AUTO_SCAFFOLD_REASONS.has(event.reason)) return;
+    // A worker task works in a copy of someone's project: a notes file written there would
+    // only show up in the task's diff as a change nobody asked for.
+    if (process.env.PI_WORKER_TASK) return;
 
     const result = ensureAgentsMd(ctx.cwd);
     if (result.topLevel && ctx.hasUI) {

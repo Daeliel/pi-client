@@ -9,7 +9,11 @@ import { loadConfig, userConfigPath, type GuardConfig } from "./config";
 import { appendLog, formatEntry, logPath, readLog, type Outcome } from "./log";
 import { emitApp, emitMode, newAskId } from "../shared/app-events";
 import { plainAsk, plainOutcome } from "./plain";
-import { dangerousCommand, editFindings, networkCommand, secretCommand, secretRead, strictFindings, type Finding } from "./rules";
+import { dangerousCommand, editFindings, networkCommand, outwardCommand, secretCommand, secretRead, shellWrites, strictFindings, type Finding } from "./rules";
+import { alwaysFor, rememberAlways, workerMode, workerName, workerTask } from "../shared/worker-mode";
+import { rememberKey, workerDecision } from "./worker-policy";
+
+export const ALWAYS_WORKER = "Always allow for this worker";
 
 /**
  * guard — asks the user before the few things a model must not do on its own: delete outside
@@ -75,6 +79,8 @@ export default function (pi: ExtensionAPI) {
       const command = typeof input.command === "string" ? input.command : "";
       if (!command) return out;
       if (config.commands) out.push(...dangerousCommand(command, where));
+      if (config.commands && workerTask()) out.push(...outwardCommand(command));
+      if (config.outsideEdits && workerTask()) out.push(...shellWrites(command, where));
       if (config.secrets) out.push(...secretCommand(command));
       if (config.web && webSeen) out.push(...networkCommand(command));
       if (strictOn()) out.push(...strictFindings(command));
@@ -88,6 +94,66 @@ export default function (pi: ExtensionAPI) {
       }
     }
     return out;
+  }
+
+  /**
+   * A worker task (worker/pi-worker.mjs): the person's /worker mode decides, per finding.
+   * Anything blocked blocks the whole call; the rest is allowed or asked about.
+   */
+  async function workerCall(ctx: ExtensionContext, tool: string, detail: string, findings: Finding[]) {
+    const mode = workerMode();
+    const name = workerName();
+    const always = alwaysFor(name);
+    const whatsOf = (fs: Finding[]) => [...new Set(fs.map((f) => f.what))];
+    const by = (d: string) => findings.filter((f) => workerDecision(f, mode, always) === d);
+    const [ok, blocked, ask] = [by("allow"), by("block"), by("ask")];
+
+    if (blocked.length) {
+      const whats = whatsOf(blocked);
+      const hard = blocked.some((f) => f.hard);
+      log(ctx, hard ? "blocked-for-workers" : "blocked-unattended", tool, detail, whats);
+      emitApp(pi, ctx, { kind: "edge", decision: "blocked", by: "rule", say: plainOutcome(blocked, false, "rule"), detail: `${whats.join(", and ")}: ${detail}` });
+      const why = hard
+        ? "Workers are never allowed this, in any mode: pushing, publishing, admin rights, disks, running a download."
+        : mode === "yolo"
+          ? "In yolo mode a worker may do anything inside its task copy, but this reaches outside it."
+          : "This task runs unattended: nobody is here to approve it.";
+      return { block: true, reason: blockedReason(whats, `${why} If the task needs it, say so in report_result.`, blocked) };
+    }
+    if (ok.length) {
+      const outcome = mode === "yolo" ? "allowed-yolo" : ok.some((f) => always.has(rememberKey(f))) ? "allowed-always" : "ran-unattended";
+      log(ctx, outcome, tool, detail, whatsOf(ok));
+    }
+    if (ask.length === 0) return;
+
+    const whats = whatsOf(ask);
+    const alwaysLabel = `${ALWAYS_WORKER} (${name})`;
+    const title = `Pi (worker task ${workerTask()}) wants to ${whats.join(", and ")}:\n  ${detail.length > 300 ? `${detail.slice(0, 300)}…` : detail}`;
+    emitApp(pi, ctx, {
+      kind: "ask",
+      askId: newAskId(),
+      type: "permission",
+      ...plainAsk(ask),
+      options: [
+        { id: "allow-once", label: ALLOW_ONCE, value: ALLOW_ONCE },
+        { id: "allow-always", label: alwaysLabel, value: alwaysLabel },
+        { id: "block", label: "Don't allow", value: BLOCK },
+      ],
+      dialogTitle: title,
+      detail: `${whats.join(", and ")}: ${detail}`,
+    });
+    const pick = await ctx.ui.select(title, [ALLOW_ONCE, alwaysLabel, BLOCK], PERMISSION_DIALOG);
+    const edge = (allowedNow: boolean) =>
+      emitApp(pi, ctx, { kind: "edge", decision: allowedNow ? "allowed" : "blocked", by: "you", say: plainOutcome(ask, allowedNow, "you"), detail: `${whats.join(", and ")}: ${detail}` });
+    if (pick === ALLOW_ONCE || pick === alwaysLabel) {
+      if (pick === alwaysLabel) rememberAlways(name, [...new Set(ask.map(rememberKey))]);
+      log(ctx, pick === alwaysLabel ? "allowed-always" : "allowed-once", tool, detail, whats);
+      edge(true);
+      return;
+    }
+    log(ctx, "blocked-by-user", tool, detail, whats);
+    edge(false);
+    return { block: true, reason: blockedReason(whats, "The person said no.", findings) };
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -113,6 +179,8 @@ export default function (pi: ExtensionAPI) {
     if (findings.length < all.length) log(ctx, "allowed-earlier", tool, detail, whatsOf(all.filter((f) => allowed.has(f.key))));
     if (findings.length === 0) return;
 
+    if (workerTask()) return workerCall(ctx, tool, detail, findings);
+
     if (!userThere(ctx)) {
       // Strict mode needs someone to answer: with nobody here it pauses, and the command is logged.
       const strict = findings.filter((f) => f.kind === "strict");
@@ -124,7 +192,7 @@ export default function (pi: ExtensionAPI) {
       const whats = whatsOf(findings);
       log(ctx, "blocked-unattended", tool, detail, whats);
       emitApp(pi, ctx, { kind: "edge", decision: "blocked", by: "rule", say: plainOutcome(findings, false, "rule"), detail: `${whats.join(", and ")}: ${detail}` });
-      return { block: true, reason: blockedReason(whats, "Nobody is here to approve it (autopilot or no UI).") };
+      return { block: true, reason: blockedReason(whats, "Nobody is here to approve it (autopilot or no UI).", findings) };
     }
 
     const whats = whatsOf(findings);
@@ -167,7 +235,7 @@ export default function (pi: ExtensionAPI) {
     }
     log(ctx, "blocked-by-user", tool, detail, whats);
     edge(false);
-    return { block: true, reason: blockedReason(whats, "The user said no.") };
+    return { block: true, reason: blockedReason(whats, "The user said no.", findings) };
   });
 
   pi.on("tool_result", async (event, ctx) => {
@@ -245,7 +313,10 @@ export default function (pi: ExtensionAPI) {
   });
 }
 
-function blockedReason(whats: string[], why: string): string {
+function blockedReason(whats: string[], why: string, findings: Finding[] = []): string {
+  const instead = [...new Set(findings.map((f) => f.instead).filter((x): x is string => Boolean(x)))];
+  // A safe way to get the same result exists: point there instead of forbidding every other way.
+  if (instead.length) return `GUARD: blocked — this would ${whats.join(", and ")}. ${why} ${instead.join(" ")}`;
   return (
     `GUARD: blocked — this would ${whats.join(", and ")}. ${why} ` +
     "Do not try another way to do the same thing (no other command, tool or script). " +

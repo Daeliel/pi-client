@@ -14,17 +14,34 @@ interface PlaytestState {
   session: boolean;
   /** /once playtest — until the user says the work is good. */
   once: boolean;
+  /** An autopilot run at effort Draft is building: no checks, but no per-change hand-over either. */
+  draft: boolean;
 }
 
 function state(): PlaytestState {
   const g = globalThis as typeof globalThis & { [KEY]?: PlaytestState };
-  if (!g[KEY]) g[KEY] = { session: false, once: false };
+  if (!g[KEY]) g[KEY] = { session: false, once: false, draft: false };
   return g[KEY];
 }
 
+/** Playtest mode itself: the model hands each change over to the user. */
 export function playtestOn(): boolean {
   const s = state();
   return s.session || s.once;
+}
+
+/** The checks stay out of the way: playtest mode, or an autopilot Draft run. Gates ask this. */
+export function checksOff(): boolean {
+  return playtestOn() || state().draft;
+}
+
+/** Autopilot sets this while a Draft run is building, and clears it when the run stops. */
+export function setDraftRun(on: boolean): void {
+  state().draft = on;
+}
+
+export function draftRunOn(): boolean {
+  return state().draft;
 }
 
 export function setPlaytestSession(on: boolean): void {
@@ -54,7 +71,10 @@ export function turnOffPlaytest(): boolean {
   return was;
 }
 
-/** Tools that check or gate work — hidden while playtest is on. */
+/** A Draft run still needs these: they are how the run itself moves on. */
+export const DRAFT_RUN_TOOLS = new Set(["defer_items", "finish_autopilot"]);
+
+/** Tools that check or gate work — hidden while the checks are off (see checksOff). */
 export const GATED_TOOLS = new Set([
   "verify",
   "scaffold_scenario",

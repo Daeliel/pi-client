@@ -16,10 +16,11 @@ describe("runCommand", () => {
   it("a timeout kills the whole tree, not only the shell", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-cmd-"));
     try {
-      const r = await runCommand(`node -e "setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 1500)"`, { cwd: dir, timeoutMs: 300 });
+      // Wide margins: under a full parallel test run, killing a process tree on Windows can take seconds.
+      const r = await runCommand(`node -e "setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 4000)"`, { cwd: dir, timeoutMs: 300 });
       assert.equal(r.timedOut, true);
       assert.equal(r.code, 124);
-      await new Promise((res) => setTimeout(res, 2000));
+      await new Promise((res) => setTimeout(res, 4500));
       assert.ok(!fs.existsSync(path.join(dir, "late.txt")), "the child survived the timeout");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

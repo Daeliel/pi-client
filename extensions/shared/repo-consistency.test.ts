@@ -15,6 +15,7 @@ import { DEFAULT_CONFIG as research } from "../research/config";
 import { DEFAULT_CONFIG as scenarios } from "../scenarios/config";
 import { DEFAULT_CONFIG as verify } from "../verify/config";
 import { DEFAULT_CONFIG as vision } from "./vision-relay";
+import { DEFAULT_VIDEO_CONFIG as video } from "./video";
 import { renderScaffoldContent } from "../scenarios/scaffold-content";
 
 /**
@@ -40,6 +41,7 @@ describe("example configs", () => {
     scenarios: { defaults: scenarios },
     verify: { defaults: verify },
     vision: { defaults: vision },
+    video: { defaults: video },
   };
 
   for (const [name, { defaults, optional = [] }] of Object.entries(examples)) {

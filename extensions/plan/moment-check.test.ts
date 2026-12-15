@@ -39,12 +39,30 @@ function project(fn: (cwd: string) => void) {
 describe("moment checks", () => {
   it("screen questions say what to look for, never the answer", () => {
     const qs = screenQuestions(parseExperience(BP).moments[0]!).join("\n");
-    assert.match(qs, /What is the person deciding/);
-    assert.match(qs, /Can you see which nodes are reachable\?/);
-    assert.match(qs, /Can you see each node's risk\?/);
-    assert.match(qs, /Can you see what is selected\?/);
-    assert.match(qs, /What do you expect to happen next/);
+    assert.match(qs, /^Describe the screen: .*every piece of text exactly as written/, "a description comes first");
+    assert.match(qs, /What choices does it offer/);
+    assert.match(qs, /Look for: each node's risk\. Is it on screen\?/);
+    assert.match(qs, /"not shown"/);
+    assert.doesNotMatch(qs, /cannot tell/);
     assert.doesNotMatch(qs, /easy or hard|Travel moves the train|highlights/, "the planned answers stay out");
+  });
+
+  it("a still is not asked about movement; a recording is", () => {
+    const m = parseExperience(BP).moments[0]!;
+    const still = screenQuestions(m).join("\n");
+    assert.doesNotMatch(still, /happens next|worked|how soon|what the person does/i);
+    assert.match(still, /Which controls, keys or buttons does the screen show/);
+    const rec = screenQuestions(m, { recording: true }).join("\n");
+    assert.match(rec, /^Describe what happens in the recording/);
+    assert.match(rec, /What happens next, and when\?/);
+    assert.match(rec, /what shows that it worked/);
+    assert.match(rec, /in the recording\?/);
+  });
+
+  it("the builder's plain visual words replace the plan's names", () => {
+    const qs = screenQuestions(parseExperience(BP).moments[0]!, { lookFor: ["a yellow label with an arrow next to each creature"] }).join("\n");
+    assert.match(qs, /Look for: a yellow label with an arrow next to each creature\. Is it on screen\?/);
+    assert.doesNotMatch(qs, /each node's risk/);
   });
 
   it("a complete moment is pending once; asked or done, it waits until its items change", () => {

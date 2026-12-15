@@ -22,8 +22,13 @@ export function buildBrief(opts: {
   startedBefore?: boolean;
   /** The item's moment and the source's own words for what it serves (from the plan). */
   context?: string;
+  /** Effort Best/Ultra: the deeper cases its spec must test (see effort.ts casesBrief). */
+  works?: string;
+  /** Effort Draft: no evidence — build it and stop (DESIGN 7b). */
+  draft?: boolean;
 }): string {
   const { item } = opts;
+  if (opts.draft) return buildDraftBrief(opts);
   const evidence =
     opts.specPath !== null
       ? `Evidence: ${opts.specPath} must pass (write or extend it — it must drive the real UI/API for this item).`
@@ -37,12 +42,51 @@ export function buildBrief(opts: {
   return `AUTOPILOT${opts.resumed ? " (resumed)" : ""} — next item ${item.id}${opts.attempt > 1 ? ` (attempt ${opts.attempt}/${opts.maxAttempts})` : ""} · ${opts.progress}${opts.timeNote ? ` · ${opts.timeNote}` : ""}
 
 ${item.id}: ${item.title}${input}
-${evidence}${refs}${opts.context ? `\n\n${opts.context}` : ""}
+${evidence}${opts.works ?? ""}${refs}${opts.context ? `\n\n${opts.context}` : ""}
 
 ${opts.startedBefore ? `${item.id} was already started earlier and its evidence does not pass yet: first look at what is already built for it, finish that — do not rebuild it from scratch.\n\n` : ""}Build ${item.id} now, then make its evidence pass. When it passes, stop: end your turn, and autopilot proves ${item.id}, commits it and gives you the next item. Do not work on other items, and do not change the [ ] marks in the blueprint — autopilot sets them from evidence. ${ASSUMPTION_RULE}
 
 Plan (blueprint ${"order"}):
 ${opts.summary}`;
+}
+
+const DRAFT_RULE =
+  "This is a DRAFT run: no tests, specs or checks — do not write or run any. The user tries the whole thing at the end.";
+
+/** Effort Draft: the item, its plan context, and "build it, then stop" — nothing to prove. */
+function buildDraftBrief(opts: Parameters<typeof buildBrief>[0]): string {
+  const { item } = opts;
+  const refs = opts.refs.length ? `
+References for this item (attached): ${opts.refs.join(", ")}` : "";
+  const input = item.fields.input ? `
+The user does it by: ${item.fields.input} — build that path.` : "";
+  return `AUTOPILOT (draft)${opts.resumed ? " (resumed)" : ""} — next item ${item.id} · ${opts.progress}${opts.timeNote ? ` · ${opts.timeNote}` : ""}
+
+${item.id}: ${item.title}${input}${refs}${opts.context ? `
+
+${opts.context}` : ""}
+
+${opts.startedBefore ? `${item.id} was already started earlier: first look at what is already built for it and finish that — do not rebuild it from scratch.
+
+` : ""}Build ${item.id} now — a working version, quickly. When it is built, stop: end your turn, and autopilot counts it done and gives you the next item. ${DRAFT_RULE} Do not work on other items, and do not change the [ ] marks in the blueprint. ${ASSUMPTION_RULE}
+
+Plan (blueprint order):
+${opts.summary}`;
+}
+
+/** Effort Draft: the model stopped without changing anything — build it, or stop again if it is already there. */
+export function buildDraftStallNudge(item: BlueprintItem, stops: number, max: number): string {
+  return `AUTOPILOT (draft) — you stopped without changing anything (${stops}/${max}). Continue with ${item.id}: ${item.title}. If it is already built, stop again and it counts as done. ${DRAFT_RULE} ${ASSUMPTION_RULE}`;
+}
+
+/** Effort Draft, every item built: the one check (it starts), then the hand-over in playtest mode. */
+export function buildDraftFinish(built: string[]): string {
+  return `AUTOPILOT (draft) — every item is built${built.length ? ` (${built.join(", ")})` : ""}. Nothing was checked along the way; one check is left before the user tries it.
+
+1. Start the app the way the user will (open the page, run the dev server, launch the game) and make sure it starts and shows its first screen without errors. If it does not, fix it and start it again, until it does. Do not write or run tests.
+2. Then call hand_over: what was built (in plain words), how to try it step by step, and what to watch — say that this is a draft and nothing was tested.
+
+Then stop. Playtest mode is on: the user tries it and tells you what to change.`;
 }
 
 export function buildRetry(item: BlueprintItem, report: string, attempt: number, max: number): string {
@@ -72,7 +116,8 @@ export function buildPlaytest(journeys: string[], playAvailable: boolean): strin
     ? `Run the @journey spec(s) (${journeys.join(", ")}) with run_scenarios, then`
     : "There is no @journey spec yet — write one (the main flow start to finish, real input only), run it, then";
   const look = playAvailable
-    ? "go through the main flow yourself with `play`: every screen or stage, entering and leaving it, the controls on each. You are checking that a person can do it and that it makes sense — not playing well."
+    ? "go through the main flow yourself with `play`: every screen or stage, entering and leaving it, the controls on each. You are checking that a person can do it and that it makes sense — not playing well. " +
+      "On each screen, also leave it alone for a second with `play` watch: {} — the measured report says whether it shakes, flickers or moves when it should not (a screenshot cannot show that)."
     : "check each screen or stage of the main flow can be reached and left through the UI.";
   return `AUTOPILOT — playtest before finishing (result bar: product). Every item passed its evidence; now check that a person can actually use what was built.
 

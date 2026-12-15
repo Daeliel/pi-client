@@ -26,6 +26,7 @@
       "./extensions/anti-loop",
       "./extensions/verify",
       "./extensions/scenarios",
+      "./extensions/show",
       "./extensions/browser-console",
       "./extensions/project-context",
       "./extensions/research",
@@ -37,12 +38,15 @@
       "./extensions/autopilot",
       "./extensions/once",
       "./extensions/vision-relay",
+      "./extensions/video",
       "./extensions/playtest",
       "./extensions/notify",
       "./extensions/complaints",
       "./extensions/live-models",
       "./extensions/compaction",
-      "./extensions/context-budget"
+      "./extensions/context-budget",
+      "./extensions/claude-worker",
+      "./extensions/worker"
     ],
     "skills": [
       "./skills"
@@ -57,10 +61,12 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.2.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0",
     "@types/node": "^22.15.0",
     "tsx": "^4.19.0",
     "typebox": "*",

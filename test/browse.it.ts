@@ -21,6 +21,13 @@ const PAGE1 = `<!doctype html><html><head><title>Docs</title></head><body><main 
 </script></body></html>`;
 const PAGE2 = `<!doctype html><html><head><title>Gadgets</title></head><body><main><h1>Gadgets</h1><p>Gadgets wrap widgets.</p></main></body></html>`;
 const CHECK = `<!doctype html><html><head><title>Just a moment...</title></head><body><p>Performing security verification</p></body></html>`;
+// An article with a newsletter box guarded by a CAPTCHA widget, and the reCAPTCHA badge:
+// neither stops anyone reading. A widget on its own in front of the page does.
+const box = 'style="display:block;width:300px;height:78px"';
+const NEWSLETTER = `<!doctype html><html><head><title>Pricing</title></head><body><main><h1>Pricing</h1><p>The basic plan costs 9 euros a month.</p>
+<form method="post" action="/subscribe"><input type="email" placeholder="Your email"><div class="g-recaptcha" ${box}></div><button type="submit">Subscribe</button></form></main>
+<div class="grecaptcha-badge" style="position:fixed;bottom:14px;right:0"><iframe src="about:blank?recaptcha" ${box}></iframe></div></body></html>`;
+const WIDGET_WALL = `<!doctype html><html><head><title>Example</title></head><body><p>One moment.</p><div class="h-captcha" ${box}></div></body></html>`;
 const LOGIN = `<!doctype html><html><head><title>Sign in</title></head><body><form><input name="u"><input type="password" name="p"></form></body></html>`;
 
 const hasBrowser = findBrowserExecutable({} as never) !== null;
@@ -52,7 +59,7 @@ describe("browse_page / browse_follow in a real browser", { skip: hasBrowser ? f
   let server: http.Server;
   let base = "";
   before(async () => {
-    const pages: Record<string, string> = { "/page2": PAGE2, "/check": CHECK, "/login": LOGIN };
+    const pages: Record<string, string> = { "/page2": PAGE2, "/check": CHECK, "/login": LOGIN, "/newsletter": NEWSLETTER, "/widget-wall": WIDGET_WALL };
     server = http.createServer((req, res) => {
       res.setHeader("content-type", "text/html");
       res.end(pages[req.url ?? ""] ?? PAGE1);
@@ -103,6 +110,24 @@ describe("browse_page / browse_follow in a real browser", { skip: hasBrowser ? f
       writeUserConfig(h, { browseAllowPrivateHosts: true, browseIdleCloseMs: 1000 });
       const [result] = await browse(h, [["browse_page", { url: `${base}/check` }]]);
       assert.match(result!, /A human check \(CAPTCHA\) blocks this page\. Nobody is here to solve it now\. Try another source\./);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("a CAPTCHA that only guards a form or sits in the badge is not a check; one in front of the page is", async () => {
+    const questions: string[] = [];
+    const h = await createHarness({ extensions: [research], ui: { select: (async (title: string) => (questions.push(title), "Skip this site")) as never } });
+    try {
+      writeUserConfig(h, { browseAllowPrivateHosts: true, browseIdleCloseMs: 1000 });
+      const [article, wall] = await browse(h, [
+        ["browse_page", { url: `${base}/newsletter` }],
+        ["browse_page", { url: `${base}/widget-wall` }],
+      ]);
+      assert.match(article!, /The basic plan costs 9 euros a month/);
+      assert.doesNotMatch(article!, /human check/i);
+      assert.match(wall!, /The user chose to skip it/);
+      assert.equal(questions.length, 1, questions.join(" | "));
     } finally {
       h.dispose();
     }

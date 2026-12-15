@@ -10,13 +10,16 @@ import {
   CANVAS_INTERACTION_HELPER_TEMPLATE,
   CANVAS_INTERACTION_HELPER_VERSION,
 } from "./templates";
-import { findFailureScreenshots, findScenarioOutputScreenshots, pruneTestResults } from "./vision";
-import { resolvePlaywrightCli } from "./playwright-cli";
+import { findScenarioOutputScreenshots, keepFailureArtifacts, pruneTestResults, repointArtifactPaths } from "./vision";
+import { clearPlaywrightCliCache, resolvePlaywrightCli } from "./playwright-cli";
 import { collectPreflightWarnings } from "./preflight";
+import { ensureMotionHelper } from "./motion-helper";
 import { hasBlockingSpecWarnings, scanSpecFileContent, formatSpecPatternWarnings } from "./spec-audit";
 import { detectStacks } from "../shared/stack-detect";
 import { runCommand, shellQuote } from "../shared/run-command";
 import { localPython } from "../shared/python";
+import { autopilotRunning } from "../plan/marks";
+import { loadConfig as loadPlanConfig } from "../plan/config";
 
 interface RunOutput {
   code: number;
@@ -127,6 +130,8 @@ const playwrightAdded = new Set<string>();
 /** Record that @playwright/test was installed in this project (also used by tests). */
 export function markPlaywrightAdded(cwd: string): void {
   playwrightAdded.add(path.resolve(cwd));
+  // A runner found before the install (often the global one) would now clash with the project's copy.
+  clearPlaywrightCliCache();
 }
 
 /** Who may be asked before the project's dependencies are changed. */
@@ -135,35 +140,97 @@ export interface InstallAsker {
   ui: { confirm(title: string, message: string): Promise<boolean> };
 }
 
+/** Projects whose browser for Playwright is known to be there, in this process. */
+const browserReady = new Set<string>();
+/** Projects where getting Playwright failed in this process: told once, not tried again. */
+const setupFailed = new Map<string, string>();
+
+const NO_WORKAROUND =
+  "Do not install or link it another way (no global copy, no link from outside the project, no package.json somewhere else). " +
+  'If this is not a web page (a command-line tool, a library), define the scenarios with kind "script" instead: a .js/.ts spec runs with node --test. ' +
+  "Otherwise tell the user what is missing.";
+
+/** A package name npm accepts, from the project folder's name. */
+export function packageNameFor(cwd: string): string {
+  return path.basename(path.resolve(cwd)).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[._-]+/, "").replace(/[._-]+$/, "").slice(0, 200) || "project";
+}
+
 /**
- * Web specs import @playwright/test, so the project needs it as a dev dependency. Adding one
- * changes the user's package.json and lock file: that is asked first (`installPlaywright`
- * "ask", the default), done without asking ("always"), or left to the user ("never"). A "no"
- * is remembered for the project. Returns a note for the model, or null when nothing is needed.
+ * The browser this project's Playwright drives. `playwright install` fetches the exact build its
+ * version needs into Playwright's shared folder, where versions sit side by side; when that build
+ * is already there it downloads nothing. Once per project per process.
  */
-export async function ensurePlaywrightProjectDeps(cwd: string, config?: ScenariosConfig, asker?: InstallAsker): Promise<string | null> {
+async function ensureBrowser(cwd: string, run: Runner): Promise<string | null> {
+  const key = path.resolve(cwd);
+  if (browserReady.has(key)) return null;
+  const r = await run("npx --no-install playwright install chromium", { cwd, timeoutMs: 900000, maxOutputBytes: 1024 * 1024 });
+  if (r.code === 0 && !r.timedOut && !r.aborted) {
+    browserReady.add(key);
+    return /download/i.test(r.out) ? "installed the browser for this project's Playwright version" : null;
+  }
+  const note = `The browser for this project's Playwright could not be installed (npx playwright install chromium): ${stripAnsi(r.out).trim().slice(-800) || "it failed"}. Web specs cannot run until it is. ${NO_WORKAROUND}`;
+  setupFailed.set(key, note);
+  return note;
+}
+
+/**
+ * Web specs import @playwright/test from the project, and Playwright needs its browser. This
+ * gets both, once: the package as a dev dependency (with a minimal package.json when the project
+ * has none) and the browser that matches its version. Changing the project is asked first
+ * (`installPlaywright` "ask", the default), done without asking ("always", and always during
+ * autopilot: a question would stop the run), or left to the user ("never"; a "no" is remembered
+ * for the project). A failure is reported once per session, not retried. Returns a note for the
+ * model, or null when everything is in place.
+ */
+/** How commands are run: tests pass their own, so nothing is downloaded. */
+type Runner = (command: string, opts: { cwd: string; timeoutMs: number; maxOutputBytes: number }) => Promise<{ code: number | null; out: string; timedOut?: boolean; aborted?: boolean }>;
+
+export async function ensurePlaywrightProjectDeps(
+  cwd: string,
+  config?: ScenariosConfig,
+  asker?: InstallAsker,
+  run: Runner = runCommand,
+): Promise<string | null> {
+  const key = path.resolve(cwd);
+  const failed = setupFailed.get(key);
+  if (failed) return failed;
+  const pkgPath = path.join(cwd, "package.json");
+  const installed = () => fs.existsSync(path.join(cwd, "node_modules", "@playwright", "test", "package.json"));
   const has = hasPlaywrightDep(cwd);
-  if (has === true) return null;
-  if (has === null) return fs.existsSync(path.join(cwd, "package.json")) ? "could not read package.json — run: npm install -D @playwright/test" : null;
+  if (has === null && fs.existsSync(pkgPath)) return `could not read package.json — fix it, then web specs can use @playwright/test. ${NO_WORKAROUND}`;
+
+  // Already the project's: in node_modules (listed or not), or listed and not installed yet (a fresh clone).
+  if (installed()) return ensureBrowser(cwd, run);
+  if (has === true) {
+    const r = await run("npm install", { cwd, timeoutMs: 600000, maxOutputBytes: 4 * 1024 * 1024 });
+    if (r.code !== 0 || r.timedOut || r.aborted || !installed()) {
+      const note = `package.json lists @playwright/test but npm install failed: ${stripAnsi(r.out).trim().slice(-1200) || "npm install failed"}. ${NO_WORKAROUND}`;
+      setupFailed.set(key, note);
+      return note;
+    }
+    return ensureBrowser(cwd, run);
+  }
+
   // Added once in this session and gone again: something removed it on purpose (often a "no
   // dependencies" rule). Asking and installing again would only start a tug of war.
-  if (playwrightAdded.has(path.resolve(cwd))) {
-    return (
-      "@playwright/test was added to this project earlier with the user's OK and has since been removed from package.json, so it was not added again. " +
-      "Web specs need it. If this is not a web page (a command-line tool, a library), define the scenarios with kind \"script\" instead: a .js/.ts spec runs with node --test. " +
-      "Do not install it globally or link it from outside the project."
-    );
+  if (playwrightAdded.has(key)) {
+    return `@playwright/test was added to this project earlier with the user's OK and has since been removed from package.json, so it was not added again. Web specs need it. ${NO_WORKAROUND}`;
   }
 
   const policy = config?.installPlaywright ?? "ask";
-  const manual = "@playwright/test is not in this project's package.json — web specs cannot import it until the user runs: npm install -D @playwright/test";
+  const manual = `@playwright/test is not in this project — web specs cannot import it until the user runs: npm install -D @playwright/test, then npx playwright install chromium. ${NO_WORKAROUND}`;
   if (policy === "never") return manual;
-  if (policy === "ask") {
+  const newPackage = !fs.existsSync(pkgPath);
+  // During autopilot nobody is watching: a question here stops the run until someone answers.
+  // Starting autopilot is the go-ahead to build, and a dev dependency in the project is part of that.
+  const unattended = autopilotRunning(cwd, loadPlanConfig(cwd).blueprintPath);
+  if (policy === "ask" && !unattended) {
     if (!asker?.hasUI) return manual;
     const yes = await asker.ui.confirm(
       "Add Playwright to this project?",
-      "Web acceptance specs import @playwright/test. Install it as a dev dependency here (npm install -D @playwright/test)? " +
-        "This changes package.json and the lock file. No is remembered for this project.",
+      "Web acceptance specs use Playwright. Install it here as a dev dependency, with the browser it drives? " +
+        (newPackage ? "The project has no package.json yet, so a minimal one is created. " : "This changes package.json and the lock file. ") +
+        "No is remembered for this project.",
     );
     if (!yes) {
       persistScenariosSetting(cwd, { installPlaywright: "never" });
@@ -171,12 +238,18 @@ export async function ensurePlaywrightProjectDeps(cwd: string, config?: Scenario
     }
   }
 
-  const r = await runCommand("npm install -D @playwright/test", { cwd, timeoutMs: 180000, maxOutputBytes: 4 * 1024 * 1024 });
-  if (r.code === 0 && !r.timedOut && !r.aborted) {
-    markPlaywrightAdded(cwd);
-    return "installed @playwright/test in project";
+  if (newPackage) fs.writeFileSync(pkgPath, `${JSON.stringify({ name: packageNameFor(cwd), private: true }, null, 2)}\n`, "utf8");
+  const r = await run("npm install -D @playwright/test", { cwd, timeoutMs: 600000, maxOutputBytes: 4 * 1024 * 1024 });
+  if (r.code !== 0 || r.timedOut || r.aborted || !installed()) {
+    const note = `npm install -D @playwright/test failed: ${stripAnsi(r.out).trim().slice(-1200) || "npm install failed"}. ${NO_WORKAROUND}`;
+    setupFailed.set(key, note);
+    return note;
   }
-  return `npm install -D @playwright/test failed: ${stripAnsi(r.out).trim().slice(-1500) || "npm install failed"}`;
+  markPlaywrightAdded(cwd);
+  const browser = await ensureBrowser(cwd, run);
+  if (browser && setupFailed.has(key)) return browser;
+  const how = unattended && policy === "ask" ? " (autopilot is running, so it was not asked)" : "";
+  return [`installed @playwright/test in the project${newPackage ? " (with a new minimal package.json)" : ""}${how}`, browser].filter(Boolean).join("; ");
 }
 
 export function ensureConsoleCaptureHelper(cwd: string, config: ScenariosConfig): boolean {
@@ -230,6 +303,10 @@ export function ensureWebScaffold(
 
   if (ensureCanvasInteractionHelper(cwd, config)) {
     created.push(path.join(config.scenariosDir, "helpers/canvas-interaction.ts").replace(/\\/g, "/"));
+  }
+
+  if (ensureMotionHelper(cwd, config.scenariosDir)) {
+    created.push(path.join(config.scenariosDir, "helpers/motion.ts").replace(/\\/g, "/"));
   }
 
   return created;
@@ -379,10 +456,14 @@ export async function runScenarios(
       return { ran: false, failed: false, missingFiles, checks };
     }
 
-    const screenshots =
-      scenario.kind === "web" && result.code !== 0 && config.visionOnFailure
-        ? findFailureScreenshots(cwd, config, runStarted - 1000)
-        : undefined;
+    // Keep this scenario's evidence before the next one's run deletes it, and point at the copy.
+    const kept = scenario.kind === "web" ? keepFailureArtifacts(cwd, config, scenario.id, result.code !== 0) : null;
+    const screenshots = kept && config.visionOnFailure ? kept.screenshots : undefined;
+    let output = kept ? repointArtifactPaths(result.out, cwd, config, kept.dir) : result.out;
+    if (kept) {
+      output += `\n\nEvidence of this failure is kept in ${kept.dir}/ (Playwright empties test-results on every run — look there, not elsewhere).`;
+      if (kept.errorContext) output += `\nPlaywright's error context (the page when it failed):\n${clipMiddle(kept.errorContext, 1500)}`;
+    }
 
     checks.push({
       scenarioId: scenario.id,
@@ -390,7 +471,7 @@ export async function runScenarios(
       testFile: rel,
       kind: scenario.kind,
       status: result.code === 0 ? "pass" : "fail",
-      output: result.out,
+      output,
       reason: result.timedOut ? "timed out" : result.code !== 0 ? `exit ${result.code}` : undefined,
       screenshots,
     });

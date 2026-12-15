@@ -20,6 +20,12 @@ export interface Finding {
   what: string;
   /** What "allow for this session" remembers. */
   key: string;
+  /** Workers never get this, whatever the mode: admin rights, disks, running a download, pushing, publishing. */
+  hard?: boolean;
+  /** It stays inside the project (a worker's own task copy): deleting the whole project folder. */
+  inside?: boolean;
+  /** The safe way to get the same result, told to the model when this is blocked. */
+  instead?: string;
 }
 
 export interface Where {
@@ -103,7 +109,7 @@ function deleteFindings(command: string, where: Where): Finding[] {
       const target = path.resolve(base, expanded.replace(/[\\/]\*$/, "") || ".");
       if (inside(target, tmp) && target !== tmp) continue;
       if (target === path.resolve(where.cwd) || /^\.?[\\/]?\*$/.test(t)) {
-        out.push({ kind: "command", what: "delete the whole project", key: `rm:${target}` });
+        out.push({ kind: "command", what: "delete the whole project", key: `rm:${target}`, inside: true });
       } else if (!inside(target, path.resolve(where.cwd))) {
         out.push({ kind: "command", what: `delete ${target} (outside the project)`, key: `rm:${target}` });
       }
@@ -117,9 +123,12 @@ const COMMAND_RULES: { re: RegExp; what: string }[] = [
   { re: /(^|[\s;&|(])su\s+(-|root\b|-c\b)/, what: "switch to another user (su)" },
   { re: /\brunas(\.exe)?\s|-Verb\s+RunAs\b/i, what: "run a command as administrator" },
   {
-    re: /\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|;&\n]*\|\s*(sudo\s+)?((ba|z|da|k)?sh|python3?|node|perl|ruby|iex|Invoke-Expression|powershell|pwsh)\b/i,
+    // The download becomes the program. Piping it into `node -e "…"`, `python -m json.tool` or
+    // `node check.mjs` only feeds it in as data, so those pass.
+    re: /\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|;&\n]*\|\s*(sudo\s+)?((ba|z|da|k)?sh|python3?|node|perl|ruby|powershell|pwsh)\b(?!\s+(-\w*[ec]|-m|-p|--eval|--print|-Command)\s+(?!-(\s|$))\S|\s+[^\s\-|;&<>])/i,
     what: "run a script straight from the internet",
   },
+  { re: /\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|;&\n]*\|\s*(iex|Invoke-Expression)\b/i, what: "run a script straight from the internet" },
   { re: /\b(iex|Invoke-Expression)\b[^;\n]*\b(iwr|irm|Invoke-WebRequest|Invoke-RestMethod|DownloadString|curl|wget)\b/i, what: "run a script straight from the internet" },
   { re: /\b(ba)?sh\s+(<\(\s*|-c\s+["']?\$\(\s*)(curl|wget)\b/, what: "run a script straight from the internet" },
   { re: /\bmkfs(\.\w+)?\b|\bdd\b[^;|&\n]*\bof=\/dev\/|>\s*\/dev\/(sd|nvme|hd|disk|mmcblk)/, what: "write over a disk" },
@@ -136,11 +145,177 @@ const COMMAND_RULES: { re: RegExp; what: string }[] = [
   },
 ];
 
+/**
+ * Programs that Pi itself, or the terminal it runs in, is one of. Stopping them by name stops
+ * every copy on the computer: this Pi, other Pi windows, every dev server.
+ */
+const SHARED_PROGRAM = String.raw`(node|nodejs|bun|deno|pi|cmd|powershell|pwsh|conhost|WindowsTerminal|wt|bash|sh|zsh)(\.exe)?`;
+const ENDS = String.raw`(?=["'\s;&|)]|$)`;
+const KILL_BY_NAME = [
+  // taskkill /F /IM node.exe — also `//IM` from Git Bash, and wildcards like node*
+  new RegExp(String.raw`\btaskkill(\.exe)?\b[^;&|\n]*\s[/-]{1,2}im\s+["']?(${SHARED_PROGRAM}|\*)\*?${ENDS}`, "i"),
+  // Stop-Process -Name node, spps -n node, kill -Name node (PowerShell)
+  new RegExp(String.raw`\b(Stop-Process|spps|kill)\b[^;&|\n]*\s-(Name|n|ProcessName)\s+["']?${SHARED_PROGRAM}\*?${ENDS}`, "i"),
+  // Get-Process node | Stop-Process
+  new RegExp(String.raw`\b(Get-Process|gps|ps)\s+(-(Name|n)\s+)?["']?${SHARED_PROGRAM}\*?["']?[^;&\n]*\|\s*(Stop-Process|spps|kill)\b`, "i"),
+  // pkill node, killall node.exe, pkill -9 -x node
+  new RegExp(String.raw`\b(pkill|killall)\b(\s+-\S+)*\s+["']?${SHARED_PROGRAM}${ENDS}`, "i"),
+  // wmic process where name='node.exe' delete / call terminate
+  new RegExp(String.raw`\bwmic\b[^;&|\n]*\bname\s*=\s*['"]?${SHARED_PROGRAM}['"]?[^;&|\n]*\b(delete|terminate)\b`, "i"),
+];
+/** A path that is a whole drive: `/`, `/c`, `/mnt/c`, `C:`, `C:\`, `C:/` (quoted or not). */
+const DRIVE_ROOT = String.raw`["']?(\/|\/[a-z]\/?|\/mnt\/[a-z]\/?|[a-z]:[\\/]?)["']?(?=[\s;&|)]|$)`;
+/** cmd and PowerShell: only `C:`, `C:\`, `C:/` — there `/s` and `/r` are switches, not drives. */
+const WIN_DRIVE_ROOT = String.raw`["']?[a-z]:[\\/]?["']?(?=[\s;&|)]|$)`;
+const DRIVE_SEARCH = [
+  // find / -name x, find /c …, find C:/ …
+  new RegExp(String.raw`\bfind\s+${DRIVE_ROOT}`, "i"),
+  // grep -r pattern / , rg pattern C:\ (rg is recursive by itself)
+  new RegExp(String.raw`\b(grep\b(?=[^;&|\n]*\s-[a-zA-Z]*[rR])|rg\b)[^;&|\n]*\s${DRIVE_ROOT}`, "i"),
+  // ls -R /
+  new RegExp(String.raw`\bls\b(?=[^;&|\n]*\s-[a-zA-Z]*R)[^;&|\n]*\s${DRIVE_ROOT}`),
+  // dir /s C:\ (cmd)
+  new RegExp(String.raw`\bdir\b(?=[^;&|\n]*\s\/s\b)[^;&|\n]*\s${WIN_DRIVE_ROOT}`, "i"),
+  // Get-ChildItem C:\ -Recurse, gci -Path C:\ -r (PowerShell)
+  new RegExp(String.raw`\b(Get-ChildItem|gci|ls|dir)\b(?=[^;&|\n]*\s-r(ecurse)?\b)[^;&|\n]*\s(-(Path|LiteralPath)\s+)?${WIN_DRIVE_ROOT}`, "i"),
+  // where /r C:\ x.exe
+  new RegExp(String.raw`\bwhere(\.exe)?\s+\/r\s+${WIN_DRIVE_ROOT}`, "i"),
+];
+export const DRIVE_SEARCH_INSTEAD =
+  "Search inside the project instead — `find . -name …`, or the folder that matters (for test output: the folder the report names). " +
+  "A file a tool wrote is in the project or where that tool said, never somewhere else on the drive.";
+
+export const KILL_INSTEAD =
+  "Stop only the one process you started: find it by its port or its own PID and stop that PID — " +
+  "`netstat -ano | findstr :PORT` then `taskkill /PID <pid> /T /F` on Windows, `lsof -ti :PORT | xargs kill` elsewhere — " +
+  "or start background servers through the tools that stop them for you.";
+
 /** Shell commands that cannot be undone or that hand over the machine. */
 export function dangerousCommand(command: string, where: Where): Finding[] {
   const out = deleteFindings(command, where);
   for (const rule of COMMAND_RULES) {
-    if (rule.re.test(command)) out.push({ kind: "command", what: rule.what, key: `cmd:${command.trim()}` });
+    if (rule.re.test(command)) out.push({ kind: "command", what: rule.what, key: `cmd:${command.trim()}`, hard: true });
+  }
+  if (KILL_BY_NAME.some((re) => re.test(command))) {
+    out.push({
+      kind: "command",
+      what: "stop every program of that name on this computer — Pi itself runs as one, and so do other Pi windows and dev servers",
+      key: `kill:${command.trim()}`,
+      hard: true,
+      instead: KILL_INSTEAD,
+    });
+  }
+  if (DRIVE_SEARCH.some((re) => re.test(command))) {
+    out.push({
+      kind: "command",
+      what: "search every file on the whole drive — that can run for half an hour and hold the session up the whole time",
+      key: `drive-search:${command.trim()}`,
+      hard: true,
+      instead: DRIVE_SEARCH_INSTEAD,
+    });
+  }
+  return out;
+}
+
+const OUTWARD_RULES: { re: RegExp; what: string }[] = [
+  { re: /(^|[\s;&|(])git(\s+-\S+(\s+\S+)?)*\s+push\b/i, what: "push to another repository (git push)" },
+  { re: /\b(npm|pnpm|yarn|bun)(\.cmd)?\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b|\bgem\s+push\b|\bdotnet\s+nuget\s+push\b/i, what: "publish a package" },
+  { re: /\bdocker\s+push\b/i, what: "push an image to a registry (docker push)" },
+  { re: /\bgh\s+(pr|issue|release|repo|gist)\s+(create|edit|delete|merge|close|comment|upload)\b/i, what: "change something on GitHub (gh)" },
+];
+
+/**
+ * Worker tasks only: a command that sends the work somewhere else. A task works in its own
+ * worktree and the owner decides what to keep; pushing or publishing skips that.
+ */
+export function outwardCommand(command: string): Finding[] {
+  return OUTWARD_RULES.filter((r) => r.re.test(command)).map((r) => ({ kind: "command" as const, what: r.what, key: `out:${command.trim()}`, hard: true }));
+}
+
+const SINK = /^(\/dev\/(null|stdout|stderr|tty)|nul:?|\$null)$/i;
+/** Every path it names is changed: created, written, moved away or deleted. */
+const WRITES_ALL = /^(touch|mkdir|md|tee|Tee-Object|New-Item|ni|Set-Content|sc|Add-Content|ac|Out-File|mv|move|Move-Item|mi|ren|rename|Rename-Item|rni|rm|Remove-Item|ri|rd|rmdir|del|erase|unlink|truncate)$/i;
+/** Only the last path (or -Destination / -t) is written; the others are only read. */
+const WRITES_LAST = /^(cp|copy|Copy-Item|cpi|ln|New-Symlink|install)$/i;
+/** Source then destination. */
+const WRITES_SECOND = /^(xcopy|robocopy)$/i;
+/** Options whose value is not a path. */
+const VALUE_OPTS = /^-(Value|Encoding|InputObject|ItemType|Type|Filter|Include|Exclude|Force|Stream|Width|m|mode|Delimiter|NewName)$/i;
+const DEST_OPTS = /^(-Destination|-t|--target-directory)$/i;
+
+function writeTargets(cmd: string, args: string[]): string[] {
+  const pos: string[] = [];
+  let dest: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const eq = a.match(/^--target-directory=(.+)$/);
+    if (eq) { dest = eq[1]!; continue; }
+    if (DEST_OPTS.test(a)) { dest = args[++i] ?? null; continue; }
+    if (VALUE_OPTS.test(a)) { if (!/^-Force$/i.test(a)) i++; continue; }
+    if (/^-(Path|LiteralPath|FilePath)$/i.test(a)) continue;
+    if (/^-/.test(a) || /^\/[A-Za-z]+(:\S*)?$/.test(a)) continue; // -flags, /S /E /MIR (cmd style)
+    pos.push(a);
+  }
+  if (WRITES_ALL.test(cmd)) return pos;
+  if (WRITES_LAST.test(cmd)) return dest ? [dest] : pos.length > 1 ? [pos[pos.length - 1]!] : [];
+  if (WRITES_SECOND.test(cmd)) return pos[1] ? [pos[1]] : [];
+  return [];
+}
+
+/** `> f`, `>> f`, `2> f`, `x>f`; not `2>&1`, `=>`, `->` or anything inside quotes. */
+function redirectTargets(seg: string): string[] {
+  const raw = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const tok = raw[i]!;
+    if (/^["']/.test(tok)) continue;
+    const m = tok.match(/(^|[^=\-<>])[0-9&*]?>{1,2}(?!&)(.*)$/);
+    if (!m) continue;
+    const rest = m[2] ?? "";
+    const target = rest ? rest : raw[i + 1] ? raw[++i]! : "";
+    if (target) out.push(strip(target));
+  }
+  return out;
+}
+
+/**
+ * Worker tasks only: a shell command that writes, copies, moves or deletes outside the task
+ * folder (the temp folder is fine). It reads the usual forms — redirects, cp/mv/tee/touch/mkdir/rm
+ * and their PowerShell names — not what a script does inside `node -e` or `python -c`.
+ */
+export function shellWrites(command: string, where: Where): Finding[] {
+  const out: Finding[] = [];
+  const cwd = path.resolve(where.cwd);
+  const tmp = path.resolve(where.tmp ?? os.tmpdir());
+  const seen = new Set<string>(deleteFindings(command, where).map((f) => f.key.replace(/^rm:/, "")));
+  let base = cwd;
+  const check = (t: string) => {
+    if (SINK.test(t)) return;
+    const expanded = expand(t, where);
+    if (expanded === null) {
+      const key = `write-var:${t}`;
+      if (!seen.has(key)) { seen.add(key); out.push({ kind: "outside", what: `change a path named by a variable (${t})`, key }); }
+      return;
+    }
+    const foreignDrive = process.platform !== "win32" && /^[A-Za-z]:([\\/]|$)/.test(expanded);
+    const abs = foreignDrive ? expanded : path.resolve(base, expanded);
+    if (!foreignDrive && (inside(abs, cwd) || inside(abs, tmp))) return;
+    if (seen.has(abs) || seen.has(t)) return;
+    seen.add(abs);
+    out.push({ kind: "outside", what: `change files outside the task folder (${abs})`, key: `outside:${abs}` });
+  };
+  for (const seg of segments(command)) {
+    for (const t of redirectTargets(seg)) check(t);
+    let w = words(seg.replace(/(^|\s)[0-9&*]?>{1,2}(?!&)\s*("[^"]*"|'[^']*'|\S+)/g, " "));
+    if (w[0] && /^(sudo|doas)$/i.test(w[0])) w = w.slice(1);
+    const [cmd, ...args] = w;
+    if (!cmd) continue;
+    if (CD.test(cmd) && args[0]) {
+      const to = expand(args[0], where);
+      if (to) base = path.resolve(base, to);
+      continue;
+    }
+    for (const t of writeTargets(cmd, args)) check(t);
   }
   return out;
 }

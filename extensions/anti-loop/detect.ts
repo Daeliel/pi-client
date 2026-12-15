@@ -77,14 +77,32 @@ function normalizeLoopLine(line: string): string {
 }
 
 /**
- * Max times any substantial line repeats in thinking/text.
- * Catches "try different port / kill node / different approach" cycles.
+ * A line of code, markup or data, not a plan: a draft repeats its structure on purpose
+ * (`<span class="item">` three times, `display: flex;` in every rule) and that is not a loop.
+ */
+function looksLikeCode(line: string): boolean {
+  const t = line.trim();
+  return /^[<{}[\]().#@$*/|`=:;,+-]/.test(t) && !/^[-*]\s+\w/.test(t) // markup, rules, comments; a "- note" bullet is prose
+    || /[;{}>,(\[]$/.test(t) // ends like a statement, a block or a tag
+    || /^[\w-]+\s*:\s*[^\s].*;$/.test(t) // css-style property
+    || /^(const|let|var|function|return|import|export|if|else|for|while|def|class)\b/.test(t);
+}
+
+/** Text without fenced code blocks (```…```): drafts are not plans. */
+function withoutFences(text: string): string {
+  return text.replace(/```[\s\S]*?(```|$)/g, "\n");
+}
+
+/**
+ * Max times any substantial prose line repeats in thinking/text.
+ * Catches "try different port / kill node / different approach" cycles; code drafts do not count.
  */
 export function repeatedLineCount(text: string): number {
   if (!text.trim()) return 0;
   const counts = new Map<string, number>();
   let max = 0;
-  for (const raw of text.split(/\n+/)) {
+  for (const raw of withoutFences(text).split(/\n+/)) {
+    if (looksLikeCode(raw)) continue;
     const key = normalizeLoopLine(raw);
     if (key.length < MIN_LOOP_LINE_LEN) continue;
     const n = (counts.get(key) ?? 0) + 1;
@@ -271,7 +289,7 @@ Do ONE concrete action you have not done yet (edit code, restart server, or run 
 
 export const THINKING_LOOP_STEER = `ANTI-LOOP: Your thinking is looping — the same plan lines keep repeating (e.g. "try another port" / "kill node" / "different approach"). That burns tokens and does nothing.
 
-STOP narrating. Do ONE real tool call you have not done yet, or tell the user you are blocked in 2 sentences. No more reasoning cycles.`;
+Stop reasoning and act: make the next tool call now. If you already know the change, put it straight into the edit call — do not draft it in your thinking first. A one-line note your task asks for (like "Fixing: …") is fine. If you truly cannot act, tell the user what blocks you in 2 sentences.`;
 
 export function ghostToolSteer(toolName: string): string {
   return `ANTI-LOOP: Your previous <tool_call>/<function=${toolName}> was NOT executed. That XML in thinking/text is ignored.

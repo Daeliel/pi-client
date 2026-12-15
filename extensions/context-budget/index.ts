@@ -5,6 +5,7 @@ import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext }
 import { applyBudget, budgetFor, SLACK, type Msg } from "./budget";
 import { compactionFor, reconcileCompaction, type CompactionOverride } from "./settings";
 import { writeFileAtomic } from "../shared/json-config";
+import { setStatusPart } from "../shared/status-line";
 
 /**
  * Keeps every request inside the model's window (see budget.ts), and gives small windows
@@ -50,7 +51,7 @@ export default function (pi: ExtensionAPI) {
     const k = (n: number) => `${Math.round(n / 1000)}K`;
     const parts = [`ctx ~${k(last.tokens)}/${k(last.window)}`];
     if (stubbed.size) parts.push(`${stubbed.size} old outputs shortened`);
-    ctx.ui.setStatus("context-budget", parts.join(" · "));
+    setStatusPart(ctx.ui, "context-budget", parts.join(" · "));
   }
 
   pi.on("context", async (event, ctx) => {

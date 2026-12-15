@@ -39,6 +39,7 @@ const TOOLS = ["expand_map", "expand_propose", "expand_fit"];
 import { projectEditPath, isEditTool } from "../shared/edit-tools";
 import { registerOnceModifier } from "../shared/once";
 import { withGateWorkingMessage } from "../shared/working-status";
+import { setStatusPart } from "../shared/status-line";
 
 const WIDGET_KEY = "expand";
 const MAX_CRITIC_FILE_CHARS = 20_000;
@@ -143,14 +144,14 @@ export default function (pi: ExtensionAPI) {
   function showState(ctx: ExtensionContext, detail?: string) {
     if (!ctx.hasUI) return;
     if (task.mode === "idle") {
-      ctx.ui.setStatus("expand", undefined);
+      setStatusPart(ctx.ui, "expand", undefined);
       ctx.ui.setWidget(WIDGET_KEY, undefined);
       return;
     }
     const fitCap = cfg(ctx).fitPasses;
     if (task.mode === "build") {
       const ideas = buildingIdeas();
-      ctx.ui.setStatus("expand", `expand: building ${ideas.map((i) => `#${i.n}`).join(" ")} · fit ${task.fitDone}/${fitCap}`);
+      setStatusPart(ctx.ui, "expand", `expand: building ${ideas.map((i) => `#${i.n}`).join(" ")} · fit ${task.fitDone}/${fitCap}`);
       ctx.ui.setWidget(WIDGET_KEY, [
         `Expand · building ${ideas.length} idea${ideas.length === 1 ? "" : "s"} · fit check ${task.fitDone}/${fitCap}${detail ? ` · ${detail}` : ""}`,
         ...ideas.map((i) => `  #${i.n} ${i.title} [${i.axis}/${i.size}]`),
@@ -158,7 +159,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const label = task.mode === "map" ? "mapping the project" : `ideas (${task.axes.join(", ")})${task.autoBudget !== null ? ` · auto ${task.autoBudget}` : ""}`;
-    ctx.ui.setStatus("expand", `expand: ${label}`);
+    setStatusPart(ctx.ui, "expand", `expand: ${label}`);
     ctx.ui.setWidget(WIDGET_KEY, [`Expand · ${label}${detail ? ` · ${detail}` : ""}`]);
   }
 

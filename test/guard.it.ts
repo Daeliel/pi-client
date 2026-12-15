@@ -72,6 +72,22 @@ describe("guard in a session", () => {
     }
   });
 
+  it("with nobody to ask, stopping every node is blocked and the model is told how to stop just its own process", async () => {
+    const h = await createHarness({ extensions: [guardExt] });
+    try {
+      const seen: string[] = [];
+      // Harmless even if it ran: bash has no Stop-Process, and -WhatIf only describes.
+      h.faux.setResponses([call("bash", { command: "Stop-Process -Name node -WhatIf" }), capture(seen)]);
+      await h.session.prompt("free the port");
+      await h.settle();
+      assert.match(seen[0] ?? "", /GUARD: blocked — this would stop every program of that name on this computer/);
+      assert.match(seen[0] ?? "", /taskkill \/PID <pid>/);
+      assert.doesNotMatch(seen[0] ?? "", /Do not try another way/);
+    } finally {
+      h.dispose();
+    }
+  });
+
   it("the user is asked; Allow once runs it, Block does not, Allow for this session stops asking", async () => {
     const answers = [ALLOW_ONCE, BLOCK, ALLOW_SESSION];
     const asked: string[] = [];

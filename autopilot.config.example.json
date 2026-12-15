@@ -1,10 +1,13 @@
 {
-  "_comment": "Copy to .pi/autopilot.config.json in a project (or ~/.pi/autopilot.config.json globally). The plan lives where plan.config.json says (blueprintPath); a run's settings are in run.json beside it. budgetCeiling: an item still unproven after budget × this is blocked and the run stops. /autopilot off project writes enabled:false; declining git init writes checkpoints:false.",
+  "_comment": "Copy to .pi/autopilot.config.json in a project (or ~/.pi/autopilot.config.json globally). The plan lives where plan.config.json says (blueprintPath); a run's settings are in run.json beside it. budgetCeiling: an item still unproven after budget × this is blocked and the run stops. /autopilot off project writes enabled:false; declining git init writes checkpoints:false. effort: offered first in the start dialog, and used by runs nobody is there for (draft|basic|standard|best|ultra; draft builds with no checks and hands over at the end). worksChecks: how-it-works checks per moment at each effort. worksCriticModel: the second model that reviews at Ultra (empty: polish's criticModel, else none).",
   "enabled": true,
   "headless": "deny",
   "itemAttempts": 3,
   "stallStops": 3,
   "defaultScope": "v1",
   "budgetCeiling": 1.5,
-  "checkpoints": true
+  "checkpoints": true,
+  "effort": "standard",
+  "worksChecks": { "basic": 0, "standard": 1, "best": 2, "ultra": 3 },
+  "worksCriticModel": ""
 }

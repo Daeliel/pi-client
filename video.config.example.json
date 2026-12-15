@@ -1,0 +1,15 @@
+{
+  "_comment": "Copy to ~/.pi/video.config.json (all projects) or .pi/video.config.json (one repo). Settings for the watch_video tool, which asks a model about a local video file.",
+  "enabled": true,
+  "_model": "provider/modelId as /model shows it. Empty = the model in use.",
+  "model": "",
+  "_send": "auto: the video itself to an OpenAI-style server (vLLM, SGLang); frames as images when the server refuses it or the provider uses another API. video: the video only. frames: frames only (any model that can see images).",
+  "send": "auto",
+  "maxTokens": 2048,
+  "_maxRequestBytes": "Largest request the server takes. Base64 makes the video a third bigger, so a video over about 3/4 of this is shrunk with ffmpeg (1280 px, 2 fps, no sound), then cut if still too big. 33554432 = 32 MiB.",
+  "maxRequestBytes": 33554432,
+  "_timeoutSec": "How long to wait for the answer. Set a little above the server's own time limit, so its error comes through.",
+  "timeoutSec": 620,
+  "_frames": "How many frames go when the video is sent as images.",
+  "frames": 16
+}

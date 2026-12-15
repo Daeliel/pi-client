@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to ~/.pi/anti-loop.config.json (all projects) or .pi/anti-loop.config.json (one repo). /anti-loop on|off persists enabled. /stuck enters user-help. The 'looks stuck' notice is notify-only: churnNotifyAfterFruitless = calls that found nothing (errors, no-match greps, empty output) with no edit; churnNotifyAfterUniqueTools = high backstop for a run that reads forever without acting. 0 disables either.",
+  "_comment": "Copy to ~/.pi/anti-loop.config.json (all projects) or .pi/anti-loop.config.json (one repo). /anti-loop on|off persists enabled. /stuck enters user-help. The 'looks stuck' notice is notify-only: churnNotifyAfterFruitless = calls that found nothing (errors, no-match greps, empty output) with no edit; churnNotifyAfterUniqueTools = high backstop for a run that reads forever without acting. 0 disables either. shellTimeoutSec: a time limit (seconds) for shell commands the model gives none — Pi has no default, so one stuck command could hang the session; the model can still pass its own timeout for a long build. 0 disables.",
   "enabled": true,
   "maxIdenticalToolCalls": 3,
   "maxRecoveries": 2,
@@ -11,5 +11,6 @@
   "recoverGhostToolCalls": true,
   "userHelp": true,
   "churnNotifyAfterFruitless": 5,
-  "churnNotifyAfterUniqueTools": 30
+  "churnNotifyAfterUniqueTools": 30,
+  "shellTimeoutSec": 600
 }

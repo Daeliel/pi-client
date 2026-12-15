@@ -138,7 +138,13 @@ const READ_PAGE = String.raw`(() => {
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   // Only a check you can see: solved widgets leave hidden or off-screen frames behind.
   const onScreen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && (!el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true })); };
-  const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], iframe[src*="arkoselabs"], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, #cf-challenge-running')].some(onScreen);
+  // A check that stands in front of the page. A widget that only guards a form (a newsletter
+  // box, a contact form) or an invisible one (the reCAPTCHA badge) doesn't stop anyone reading:
+  // the agent never sends forms. Cloudflare's own challenge page is a form, so it is named.
+  const wall = (el) => el.matches("#challenge-form, #cf-challenge-running") || el.closest("#challenge-form");
+  const guardOnly = (el) =>
+    !wall(el) && (el.closest("form, .grecaptcha-badge") || /[?&]size=invisible\b/.test(el.getAttribute("src") || "") || el.getAttribute("data-size") === "invisible");
+  const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], iframe[src*="arkoselabs"], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, #cf-challenge-running')].some((el) => onScreen(el) && !guardOnly(el));
   const password = [...document.querySelectorAll("input[type=password]")].some(visible);
   const root = document.querySelector("main, article, [role=main]") || document.body;
   if (!root) return { url: location.href, title: document.title, text: "", links: [], buttons: [], captcha, password };

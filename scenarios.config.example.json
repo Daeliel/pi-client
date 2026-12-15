@@ -16,7 +16,7 @@
   "visionOnPass": true,
   "autoDiscoverScenarios": true,
   "failOnWeakSpec": true,
-  "_installPlaywright": "Web specs import @playwright/test. ask (default): ask before adding it to the project's package.json, and remember a no. always: install without asking. never: leave it to you.",
+  "_installPlaywright": "Web specs import @playwright/test from the project. It is added once, with the browser its version needs (and a minimal package.json when there is none). ask (default): ask first and remember a no; autopilot never asks. always: install without asking. never: leave it to you.",
   "installPlaywright": "ask",
   "housekeeping": {
     "enabled": true,

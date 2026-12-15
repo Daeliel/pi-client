@@ -6,6 +6,7 @@ import {
   persistVisionRelay,
   pickRelayModel,
   presentVisionToSession,
+  relayToolImages,
   relayWanted,
   resolveVisionModel,
   sessionSeesImages,
@@ -79,6 +80,12 @@ export default function (pi: ExtensionAPI) {
       .map((p) => p.text)
       .join("\n\n");
     return { action: "transform" as const, text, images: [] };
+  });
+
+  pi.on("tool_result", async (event, ctx) => {
+    const path = typeof event.input.path === "string" ? event.input.path : undefined;
+    const content = await relayToolImages(ctx, event.content, path);
+    return content ? { content } : undefined;
   });
 
   const NO_VISION_MODEL =

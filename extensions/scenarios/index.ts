@@ -73,12 +73,15 @@ import { classifyScenarioFailure, formatClassifiedFailure } from "../shared/fail
 import { detectStacks, formatStackDoctorLines, shouldInjectWebProcedure } from "../shared/stack-detect";
 import { withGateWorkingMessage } from "../shared/working-status";
 import { registerSkipHandler, skipAwareSignal, skipMark, skippedSince } from "../shared/gate-skip";
-import { buildSpecFromRecording, PlaySession, validateActions, type PlayAction, type StepResult } from "./play";
+import { buildSpecFromRecording, PLAY_DIR, PlaySession, validateActions, type PlayAction, type StepResult, type WatchRequest } from "./play";
+import { quickMotionNote, watchReport, watchRequest } from "./play-motion";
 import { syncOwnedTools } from "../shared/tool-activation";
 import { attemptNotes, giveUpNote, RepeatTracker } from "../shared/gate-messages";
-import { playtestOn } from "../shared/playtest";
+import { checksOff } from "../shared/playtest";
 import { isBlind, onEyesChange } from "../shared/eyes";
+import { someoneThere } from "../shared/attended";
 import { ChangeWindow, inPiDir, newPaths, watchShellRuns } from "../shared/changes";
+import { setStatusPart } from "../shared/status-line";
 
 const TOOLS = [
   "scaffold_scenario",
@@ -440,7 +443,7 @@ export default function (pi: ExtensionAPI) {
     // not taken for the model's work.
     if (changedFiles.size === 0) changes.restart(ctx.cwd);
     else changes.start(ctx.cwd);
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     const config = cfg(ctx);
     if (!config.enabled) return;
 
@@ -471,7 +474,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     const config = cfg(ctx);
     if (!config.enabled || !isEditTool(event.toolName)) return;
 
@@ -585,12 +588,12 @@ export default function (pi: ExtensionAPI) {
         if (!ctx.hasUI) return;
         const text = formatScenarioProgress(p);
         ctx.ui.setWorkingMessage(`${label} — ${text}`);
-        ctx.ui.setStatus("scenarios", text);
+        setStatusPart(ctx.ui, "scenarios", text);
       },
       done() {
         if (!ctx.hasUI) return;
         ctx.ui.setWorkingMessage();
-        ctx.ui.setStatus("scenarios", undefined);
+        setStatusPart(ctx.ui, "scenarios", undefined);
       },
     };
   }
@@ -632,7 +635,7 @@ export default function (pi: ExtensionAPI) {
       activeReview = null;
       syncTools(ctx);
     }
-    if (playtestOn()) return; // playtest mode: the user is the check
+    if (checksOff()) return; // playtest mode or a Draft run: no checks
     const config = cfg(ctx);
     if (!config.enabled || !config.blocking) return;
     addChangesMadeElsewhere(ctx);
@@ -824,7 +827,7 @@ export default function (pi: ExtensionAPI) {
         if (mode === "human") {
           // The user approves, so the user is asked. Sending this to the model only made it
           // answer a question it cannot settle, once per attempt, until the gate gave up.
-          if (!ctx.hasUI) {
+          if (!someoneThere(ctx)) {
             visualQaConfirmed = true;
             qaFixAttempts = 0;
             persist();
@@ -999,8 +1002,11 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], details: {}, isError });
-      if (!askOffer || !ctx.hasUI) {
+      if (!askOffer) {
         return text(`Not now: this is offered only after the same failure repeats ${cfg(ctx).askUserAfter} times.`, true);
+      }
+      if (!someoneThere(ctx)) {
+        return text("Nobody is here to look (autopilot runs unattended, or there is no UI). Keep fixing it with checks you can run, or say in your report what still needs a person's eye.", true);
       }
       const offer = askOffer;
       const yes = "Yes — it is right";
@@ -1150,6 +1156,9 @@ export default function (pi: ExtensionAPI) {
           ? `\nCreated ${scaffolded.join(", ")} — edit webServer/baseURL for this app.` +
             (scaffolded.some((s) => s.includes("canvas-interaction"))
               ? "\nCanvas scroll: import scrollAndCapture / scrollCanvasWheel from ./helpers/canvas-interaction.ts in THIS repo (not pi-client templates). Never window.scrollBy or page.evaluate."
+              : "") +
+            (scaffolded.some((s) => s.includes("helpers/motion"))
+              ? "\nMotion: ./helpers/motion.ts measures what moves from a burst of screenshots — expectNoShake(page), expectStill(page, { maxChangedPct }), watchMotion(page) + describeMotion. Use it for anything that must (not) move: a screen that shakes or flickers, an animation, a speed."
               : "") +
             "\n\n"
           : "";
@@ -1334,7 +1343,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   /** Text + screenshot for a play step; scale noted when the image was shrunk. */
-  async function playResponse(ctx: ExtensionContext, res: StepResult, header: string, config: ScenariosConfig) {
+  async function playResponse(ctx: ExtensionContext, res: StepResult, header: string, config: ScenariosConfig, watch?: WatchRequest, step = 0) {
     const vp = res.viewport;
     const scale = vp && vp.width > config.maxImageWidth ? config.maxImageWidth / vp.width : 1;
     const coords = vp
@@ -1349,9 +1358,17 @@ export default function (pi: ExtensionAPI) {
       coords,
       res.consoleErrors.length ? `Console errors since last step:\n  ${res.consoleErrors.slice(0, 5).join("\n  ")}` : "",
     ].filter(Boolean);
+    // Motion: a watched step gets the measured report and its pictures; every other step is
+    // checked for shaking and flashes anyway — a single screenshot cannot show either.
+    const motion = watch ? watchReport(res.frames, path.join(ctx.cwd, PLAY_DIR), step) : null;
+    if (motion) lines.push("", motion.text);
+    else {
+      const note = quickMotionNote(res.frames);
+      if (note) lines.push(note);
+    }
     const text = lines.join("\n");
     if (!res.shot) return [{ type: "text" as const, text }];
-    const { images, paths } = await loadVisionImages([res.shot], config);
+    const { images, paths } = await loadVisionImages(motion?.images.length ? motion.images : [res.shot], config);
     return images.length
       ? await presentVisionToSession(ctx, text, images, paths, { checklist: false })
       : [{ type: "text" as const, text: `${text}\n(screenshot could not be loaded)` }];
@@ -1367,16 +1384,28 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Try the app step by step with screenshots (explore)",
     promptGuidelines: [
       "First call with no actions (optionally url) to open the app and look; then a few actions per call, looking at each screenshot before the next.",
+      "A screenshot cannot show movement. For anything that moves or should stay still — shaking, flicker, animation, how fast something travels — call play with watch: {} " +
+        "(with no actions to watch the screen left alone, or after the actions that start the movement). You get it measured in words, plus a map of what changed.",
       "When a path works, call play_save_spec and add assertions — do not prove a fix with play alone.",
     ],
     parameters: Type.Object({
       actions: Type.Optional(Type.Array(PlayActionSchema, { description: "Done in order as one step (max 12). Omit to just look." })),
       url: Type.Optional(Type.String({ description: "Open (or restart at) this path/URL, e.g. '/' or '/settings'." })),
-      settleMs: Type.Optional(Type.Number({ description: "Wait after the actions before the screenshot (default 300)." })),
+      settleMs: Type.Optional(Type.Number({ description: "Wait after the actions before the screenshot (default 300; 0 with watch)." })),
+      watch: Type.Optional(
+        Type.Object(
+          {
+            ms: Type.Optional(Type.Number({ description: "How long to watch, ms (default 1000, 200–5000)." })),
+            frames: Type.Optional(Type.Number({ description: "Frames to take in that time (default 20, 3–40)." })),
+          },
+          { description: "Measure motion after the actions (or with none: the screen left alone): shake, flicker, what moves where and how fast." },
+        ),
+      ),
     }),
     async execute(_id, params, signal, _onUpdate, ctx) {
       const config = cfg(ctx);
       const actions = (params.actions ?? []) as PlayAction[];
+      const watch = watchRequest(params.watch);
       if (actions.length > 0) {
         const problem = validateActions(actions);
         if (problem) return { content: [{ type: "text", text: `play: ${problem}` }], details: { ok: false }, isError: true };
@@ -1386,12 +1415,12 @@ export default function (pi: ExtensionAPI) {
           ensureWebScaffold(ctx.cwd, config, [{ id: "play", title: "play", steps: "-", testFile: `${config.scenariosDir}/play`, kind: "web" }]);
           play = play ?? new PlaySession(ctx.cwd, config);
           const first = await play.start(params.url ?? config.qaShot.urlPath ?? "/", signal);
-          if (actions.length === 0) {
+          if (actions.length === 0 && !watch) {
             return { content: await playResponse(ctx, first, `Play session open at ${play.startUrl} (step 0/${config.playMaxSteps}).`, config), details: { step: 0 } };
           }
         }
-        if (actions.length === 0) {
-          return { content: [{ type: "text", text: "Session already open — give actions, or url to restart." }], details: {} };
+        if (actions.length === 0 && !watch) {
+          return { content: [{ type: "text", text: "Session already open — give actions, watch, or url to restart." }], details: {} };
         }
         if (play.steps >= config.playMaxSteps) {
           return {
@@ -1400,9 +1429,9 @@ export default function (pi: ExtensionAPI) {
             isError: true,
           };
         }
-        const res = await play.run(actions, Math.min(Math.max(params.settleMs ?? 300, 0), 10_000), signal);
+        const res = await play.run(actions, Math.min(Math.max(params.settleMs ?? (watch ? 0 : 300), 0), 10_000), signal, watch);
         return {
-          content: await playResponse(ctx, res, `Step ${play.steps}/${config.playMaxSteps}: ${res.ok ? "done" : "failed"}.`, config),
+          content: await playResponse(ctx, res, `Step ${play.steps}/${config.playMaxSteps}: ${res.ok ? "done" : "failed"}${watch ? ` · watched ${watch.ms} ms` : ""}.`, config, watch, play.steps),
           details: { step: play.steps, ok: res.ok },
           isError: !res.ok,
         };
@@ -1438,8 +1467,13 @@ export default function (pi: ExtensionAPI) {
         return { content: [{ type: "text", text: `${rel} exists — pick another name, or add these steps to it by hand.` }], details: { ok: false }, isError: true };
       }
       const hasConsoleHelper = fs.existsSync(path.join(ctx.cwd, config.scenariosDir, "helpers", "console-capture.ts"));
+      const hasMotionHelper = fs.existsSync(path.join(ctx.cwd, config.scenariosDir, "helpers", "motion.ts"));
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, buildSpecFromRecording({ name: stem, title: params.title, startUrl: play.startUrl, steps: play.recorded, hasConsoleHelper, scenariosDir: config.scenariosDir }), "utf8");
+      fs.writeFileSync(
+        abs,
+        buildSpecFromRecording({ name: stem, title: params.title, startUrl: play.startUrl, steps: play.recorded, hasConsoleHelper, hasMotionHelper, scenariosDir: config.scenariosDir }),
+        "utf8",
+      );
       return {
         content: [
           {
@@ -1597,7 +1631,7 @@ export default function (pi: ExtensionAPI) {
       syncTools(ctx);
 
       let chosen: typeof valid = [];
-      if (ctx.hasUI && valid.length > 0) {
+      if (someoneThere(ctx) && valid.length > 0) {
         const list = valid.map((r) => `  - ${r.file} — ${r.reason}`).join("\n");
         if (valid.length === 1) {
           if (await ctx.ui.confirm("Scenario cleanup", `The model suggests removing:\n${list}\n\nDelete it?`)) chosen = valid;
@@ -1635,6 +1669,7 @@ export default function (pi: ExtensionAPI) {
       const parts: string[] = [];
       if (valid.length === 0) parts.push("Nothing proposed for removal — all specs kept.");
       else if (deleted.length) parts.push(`User approved — deleted: ${deleted.join(", ")}.${kept.length ? ` Kept: ${kept.join(", ")}.` : ""}`);
+      else if (!someoneThere(ctx)) parts.push("Nobody is here to approve removals (autopilot or no UI) — every spec kept.");
       else parts.push("User kept every spec.");
 
       let capSet: number | undefined;
@@ -1644,7 +1679,7 @@ export default function (pi: ExtensionAPI) {
         if (!Number.isInteger(value) || value <= current || value > MAX_SPEC_CAP) {
           notes.push(`Cap ${value} not offered — it must be a whole number above the current ${current} and at most ${MAX_SPEC_CAP}.`);
         } else if (
-          ctx.hasUI &&
+          someoneThere(ctx) &&
           (await ctx.ui.confirm(
             "Scenario cap",
             `The model suggests raising the spec cap from ${current} to ${value}:\n${params.cap.reason}\n\nSave it to this project's scenarios config?`,

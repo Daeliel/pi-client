@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { playtestOn } from "../shared/playtest";
+import { checksOff } from "../shared/playtest";
 import { addComplaint, complaintsPath, formatComplaint, KINDS, markDone, readComplaints, type ComplaintKind } from "./store";
 import { wordCompletions } from "../shared/completions";
 
@@ -41,7 +41,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event) => {
     thisRun = 0;
-    if (playtestOn()) return; // no checks in playtest mode
+    if (checksOff()) return; // no checks in playtest mode
     return { systemPrompt: `${event.systemPrompt}\n\n${GUIDE}` };
   });
 

@@ -2,7 +2,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Type } from "typebox";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ensureWordDelete } from "../shared/keybindings";
+import { BUILTIN_COMMANDS, fixSlashTypo } from "../shared/slash-typo";
 import { CONFIG_DIR_NAME, foundationConfigPaths } from "../shared/config-paths";
 import { readJsonConfig } from "../shared/json-config";
 import { extractEditPath, isEditTool } from "../shared/edit-tools";
@@ -171,6 +173,27 @@ export default function (pi: ExtensionAPI) {
     resetAppEvents();
     sync(ctx);
     if (ctx.hasUI) emitMode(pi, ctx);
+    // The terminal editor only: Ctrl+Backspace deletes a whole word (see shared/keybindings).
+    if (ctx.mode === "tui") {
+      try {
+        if (ensureWordDelete(path.join(getAgentDir(), "keybindings.json")) === "added") {
+          ctx.ui.notify("Ctrl+Backspace now deletes a whole word — type /reload (or restart Pi) to start using it.", "info");
+        }
+      } catch {
+        /* a keybinding is a nicety: never fail startup over it */
+      }
+    }
+  });
+
+  // A mistyped command ("/autpilot start") would reach the model as a plain message; put the fix in the editor.
+  pi.on("input", async (event, ctx) => {
+    if (event.source !== "interactive" || !ctx.hasUI) return { action: "continue" };
+    const names = [...BUILTIN_COMMANDS, ...pi.getCommands().map((c) => c.name)];
+    const fix = fixSlashTypo(event.text, names);
+    if (!fix) return { action: "continue" };
+    ctx.ui.setEditorText(fix.text);
+    ctx.ui.notify(`/${fix.typed} isn't a command — did you mean /${fix.command}? It's in the editor: press Enter to run it.`, "warning");
+    return { action: "handled" };
   });
 
   pi.on("before_agent_start", async (event, ctx) => {

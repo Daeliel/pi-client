@@ -65,6 +65,9 @@ describe("image budget per request", () => {
     const notes: string[] = [];
     const h = await createHarness({
       extensions: [shotExt, visionExt],
+      // The budget is for models that see the screenshots themselves; a text-only model gets
+      // them described by another model instead.
+      input: ["text", "image"],
       extraModels: [{ id: "eyes", input: ["text", "image"] }],
       ui: { notify: ((m: string) => void notes.push(m)) as never },
     });

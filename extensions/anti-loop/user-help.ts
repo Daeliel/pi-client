@@ -4,8 +4,10 @@ export { isEditTool } from "../shared/edit-tools";
 export type RecoveryKind = "repeat" | "thinking" | "stuck" | "truncation" | "ghost" | "runaway";
 
 /**
- * Last allowed recovery for approach-thrash (not truncation / ghost XML / runaway output)
- * becomes user-help instead of "try one more different action".
+ * Last allowed recovery for approach-thrash (the same calls, "stuck" talk) becomes user-help
+ * instead of "try one more different action". Not for truncation, ghost XML, runaway output or
+ * thinking: there the model usually knows its next step and only needs to take it — telling it
+ * to stop and ask questions mid-task leaves it arguing with its own instructions.
  */
 export function lastRecoveryUsesUserHelp(
   kind: RecoveryKind | undefined,
@@ -13,7 +15,7 @@ export function lastRecoveryUsesUserHelp(
   maxRecoveries: number,
 ): boolean {
   if (!kind) return false;
-  if (kind === "truncation" || kind === "ghost" || kind === "runaway") return false;
+  if (kind === "truncation" || kind === "ghost" || kind === "runaway" || kind === "thinking") return false;
   return recoveriesAfterThis >= maxRecoveries;
 }
 

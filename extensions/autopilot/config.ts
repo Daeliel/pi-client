@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { CONFIG_DIR_NAME, foundationConfigPaths } from "../shared/config-paths";
 import { readJsonConfig } from "../shared/json-config";
 import type { PlanScope } from "../plan/blueprint";
+import { DEFAULT_WORKS_CHECKS, EFFORTS, isEffort, type Effort } from "./effort";
 
 export type AutopilotScope = PlanScope;
 
@@ -24,6 +25,12 @@ export interface AutopilotConfig {
   budgetCeiling: number;
   /** Commit after each item on an autopilot/<slug> branch. */
   checkpoints: boolean;
+  /** Effort offered first in the approval dialog, and used when nobody is there to ask. */
+  effort: Effort;
+  /** How-it-works checks per moment at each effort. */
+  worksChecks: Record<Effort, number>;
+  /** "provider/modelId" of the second model that reviews at Ultra. Empty: polish's critic model, else none. */
+  worksCriticModel: string;
 }
 
 export const DEFAULT_CONFIG: AutopilotConfig = {
@@ -34,6 +41,9 @@ export const DEFAULT_CONFIG: AutopilotConfig = {
   defaultScope: "v1",
   budgetCeiling: 1.5,
   checkpoints: true,
+  effort: "standard",
+  worksChecks: { ...DEFAULT_WORKS_CHECKS },
+  worksCriticModel: "",
 };
 
 function clampInt(v: unknown, fallback: number, min: number, max: number): number {
@@ -55,6 +65,10 @@ export function loadConfig(cwd: string): AutopilotConfig {
   cfg.budgetCeiling =
     typeof cfg.budgetCeiling === "number" && cfg.budgetCeiling >= 1 && cfg.budgetCeiling <= 5 ? cfg.budgetCeiling : 1.5;
   cfg.checkpoints = cfg.checkpoints !== false;
+  if (!isEffort(cfg.effort)) cfg.effort = "standard";
+  const checks = (cfg.worksChecks ?? {}) as Partial<Record<Effort, unknown>>;
+  cfg.worksChecks = Object.fromEntries(EFFORTS.map((e) => [e, clampInt(checks[e], DEFAULT_WORKS_CHECKS[e], 0, 5)])) as Record<Effort, number>;
+  cfg.worksCriticModel = typeof cfg.worksCriticModel === "string" ? cfg.worksCriticModel.trim() : "";
   return cfg;
 }
 

@@ -30,10 +30,22 @@ export type PlayAction =
   | { do: "wait"; ms: number }
   | { do: "goto"; url: string };
 
+/** A burst of frames after the step, to measure motion (see shared/motion-core.ts). */
+export interface WatchRequest {
+  ms: number;
+  frames: number;
+}
+
+/** Every step takes this many frames this far apart: the quick shake check costs about 0.2 s. */
+export const QUICK_FRAMES = 3;
+export const QUICK_EVERY_MS = 100;
+
 export interface StepResult {
   ok: boolean;
   error?: string;
   shot: string;
+  /** The step's frames, the first being `shot`: a quick burst, or the watch asked for. */
+  frames?: Array<{ file: string; t: number }>;
   url: string;
   title: string;
   consoleErrors: string[];
@@ -83,10 +95,21 @@ test("pi play session", async ({ page }) => {
     fs.writeFileSync(path.join(dir, name + ".tmp"), JSON.stringify(data));
     fs.renameSync(path.join(dir, name + ".tmp"), path.join(dir, name));
   };
-  const snap = async (n: number, ok: boolean, error?: string) => {
-    const shot = path.join(dir, "shot-" + n + ".png");
-    await page.screenshot({ path: shot });
-    write("res-" + n + ".json", { ok, error, shot, url: page.url(), title: await page.title().catch(() => ""), consoleErrors: errors.splice(0), viewport: page.viewportSize() });
+  // A burst, not one screenshot: a single picture cannot show shaking or flicker.
+  const snap = async (n: number, ok: boolean, error?: string, watch?: { ms: number; frames: number }) => {
+    const count = watch ? watch.frames : ${QUICK_FRAMES};
+    const every = watch ? watch.ms / Math.max(1, count - 1) : ${QUICK_EVERY_MS};
+    const frames: Array<{ file: string; t: number }> = [];
+    const t0 = Date.now();
+    for (let k = 0; k < count; k++) {
+      const wait = t0 + k * every - Date.now();
+      if (wait > 0) await page.waitForTimeout(wait);
+      const file = path.join(dir, "shot-" + n + (k ? "-" + k : "") + ".png");
+      const t = Date.now() - t0;
+      await page.screenshot({ path: file });
+      frames.push({ file, t });
+    }
+    write("res-" + n + ".json", { ok, error, shot: frames[0].file, frames, url: page.url(), title: await page.title().catch(() => ""), consoleErrors: errors.splice(0), viewport: page.viewportSize() });
   };
   try {
     await page.goto(process.env.PI_PLAY_URL || "/");
@@ -102,14 +125,14 @@ test("pi play session", async ({ page }) => {
       if (fs.existsSync(path.join(dir, "stop"))) return;
       await page.waitForTimeout(100);
     }
-    const { actions, settleMs } = JSON.parse(fs.readFileSync(cmd, "utf8"));
+    const { actions, settleMs, watch } = JSON.parse(fs.readFileSync(cmd, "utf8"));
     let ok = true;
     let error: string | undefined;
     for (const a of actions) {
       try { await act(page, a); } catch (e: any) { ok = false; error = String(e?.message ?? e).split("\\n")[0]; break; }
     }
     await page.waitForTimeout(settleMs ?? 300);
-    await snap(n, ok, error);
+    await snap(n, ok, error, watch);
   }
 });
 `;
@@ -132,7 +155,7 @@ export class PlaySession {
   private output = "";
   private step = 0;
   /** Steps that worked, in order — what play_save_spec writes. */
-  readonly recorded: Array<{ actions: PlayAction[]; settleMs: number }> = [];
+  readonly recorded: Array<{ actions: PlayAction[]; settleMs: number; watch?: WatchRequest }> = [];
   startUrl = "/";
 
   constructor(
@@ -200,13 +223,13 @@ export class PlaySession {
   }
 
   /** Run actions as one step; returns the screenshot after them. */
-  async run(actions: PlayAction[], settleMs: number, signal?: AbortSignal): Promise<StepResult> {
+  async run(actions: PlayAction[], settleMs: number, signal?: AbortSignal, watch?: WatchRequest): Promise<StepResult> {
     if (!this.running) throw new Error("no play session");
     const n = ++this.step;
     const dir = this.dir();
-    fs.writeFileSync(path.join(dir, `cmd-${n}.json.tmp`), JSON.stringify({ actions, settleMs }));
+    fs.writeFileSync(path.join(dir, `cmd-${n}.json.tmp`), JSON.stringify({ actions, settleMs, watch }));
     fs.renameSync(path.join(dir, `cmd-${n}.json.tmp`), path.join(dir, `cmd-${n}.json`));
-    const waitMs = 30_000 + actions.reduce((t, a) => t + ("ms" in a && typeof a.ms === "number" ? a.ms : 0), 0);
+    const waitMs = 30_000 + (watch ? watch.ms * 2 + watch.frames * 200 : 0) + actions.reduce((t, a) => t + ("ms" in a && typeof a.ms === "number" ? a.ms : 0), 0);
     const ok = await waitForFile(path.join(dir, `res-${n}.json`), waitMs, () => this.running, signal);
     if (!ok) {
       const why = signal?.aborted ? "aborted" : this.running ? "step timed out" : "the play session ended";
@@ -214,7 +237,7 @@ export class PlaySession {
       throw new Error(`${why}.\n${this.output.trim().slice(-1500)}`);
     }
     const res = this.read(n);
-    if (res.ok) this.recorded.push({ actions, settleMs });
+    if (res.ok) this.recorded.push(watch ? { actions, settleMs, watch } : { actions, settleMs });
     return res;
   }
 
@@ -325,8 +348,10 @@ export function buildSpecFromRecording(opts: {
   name: string;
   title: string;
   startUrl: string;
-  steps: Array<{ actions: PlayAction[]; settleMs: number }>;
+  steps: Array<{ actions: PlayAction[]; settleMs: number; watch?: WatchRequest }>;
   hasConsoleHelper: boolean;
+  /** helpers/motion.ts is in the project: watched steps become motion measurements. */
+  hasMotionHelper?: boolean;
   /** The project's scenarios folder (default .pi/scenarios). */
   scenariosDir?: string;
 }): string {
@@ -337,6 +362,13 @@ export function buildSpecFromRecording(opts: {
     body.push("", `// step ${i + 1}`);
     for (const a of s.actions) body.push(...actionLine(a));
     body.push(`await page.waitForTimeout(${s.settleMs});`);
+    if (s.watch && opts.hasMotionHelper) {
+      body.push(
+        `const motion${i + 1} = await watchMotion(page, { ms: ${s.watch.ms}, frames: ${s.watch.frames} });`,
+        `// TODO: assert what should (not) move here — e.g. expect(motion${i + 1}.camera.kind, describeMotion(motion${i + 1})).not.toBe("shake");`,
+        "//   or expectNoShake(page) / expectStill(page, { maxChangedPct: 5 }) from ./helpers/motion",
+      );
+    }
   });
   body.push(
     "",
@@ -346,6 +378,7 @@ export function buildSpecFromRecording(opts: {
   if (opts.hasConsoleHelper) body.push("consoleCapture.assertClean();");
   const imports = [`import { test, expect } from "@playwright/test";`];
   if (opts.hasConsoleHelper) imports.push(`import { attachConsoleCapture } from "./helpers/console-capture";`);
+  if (opts.hasMotionHelper && opts.steps.some((s) => s.watch)) imports.push(`import { describeMotion, expectNoShake, expectStill, watchMotion } from "./helpers/motion";`);
   return `// @covers: TODO — the source paths this flow proves
 // Recorded with play mode: add the assertions before trusting it.
 ${imports.join("\n")}

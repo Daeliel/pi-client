@@ -76,6 +76,41 @@ describe("thinking loops", () => {
     assert.equal(isThinkingLoop(text, 3), true);
   });
 
+  it("a code draft with repeated structure is not a loop", () => {
+    const item = [
+      '              <span class="control-item control-keyboard">',
+      '                <span class="control-keys"><kbd>Esc</kbd><kbd>P</kbd></span>',
+      '                <span class="control-action">Pause</span>',
+      "              </span>",
+    ].join("\n");
+    const draft = [
+      "I need to modify the control legend CSS/HTML. I'll replace it with a structured version:",
+      "",
+      '            <div class="control-legend" aria-label="Controls">',
+      item, item, item, item,
+      "            </div>",
+      "",
+      "```",
+      "  border: 1px solid rgba(105,244,207,.22); border-radius: 6px; padding: 2px 7px;",
+      "  border: 1px solid rgba(105,244,207,.22); border-radius: 6px; padding: 2px 7px;",
+      "  border: 1px solid rgba(105,244,207,.22); border-radius: 6px; padding: 2px 7px;",
+      "```",
+      "  .control-item { display: flex; align-items: center; gap: 7px; min-height: 28px; }",
+      "  .control-item { display: flex; align-items: center; gap: 7px; min-height: 28px; }",
+      "  .control-item { display: flex; align-items: center; gap: 7px; min-height: 28px; }",
+      "const legend = document.querySelector('.control-legend') as HTMLElement",
+      "const legend = document.querySelector('.control-legend') as HTMLElement",
+      "const legend = document.querySelector('.control-legend') as HTMLElement",
+    ].join("\n");
+    assert.equal(isThinkingLoop(draft, 3), false);
+  });
+
+  it("plan lines cycling around a code draft still count", () => {
+    const draft = '```\n<span class="control-item control-keyboard">\n```';
+    const text = [cycle, draft, cycle, draft, cycle].join("\n");
+    assert.equal(isThinkingLoop(text, 3), true);
+  });
+
   it("ignores normal short reasoning", () => {
     assert.equal(
       isThinkingLoop(

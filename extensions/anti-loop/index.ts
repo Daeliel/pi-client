@@ -23,6 +23,7 @@ import {
 } from "./detect";
 import { ANTI_LOOP_PROCEDURE } from "./procedure";
 import { CHECK_EVERY, cutRunaway, runawayKind } from "./runaway";
+import { applyShellLimit, looksTimedOut, shellLimitNote } from "./shell-limit";
 import { deepResearchOn } from "../shared/deep-research";
 import {
   isEditTool,
@@ -479,6 +480,22 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(`Anti-loop: ${why} and no edits yet. Type what you see, or /stuck.`, "warning");
     }
   }
+
+  // A default time limit for shell commands (Pi has none): one stuck command is not a loop,
+  // so nothing else here would ever end it. Registered first, so the limit is part of the call.
+  const limited = new Map<string, number>();
+  pi.on("tool_call", async (event, ctx) => {
+    const seconds = cfg(ctx).shellTimeoutSec;
+    if (applyShellLimit(event.toolName, "input" in event ? event.input : undefined, seconds)) limited.set(event.toolCallId, seconds);
+  });
+  pi.on("tool_result", async (event) => {
+    const seconds = limited.get(event.toolCallId);
+    if (seconds === undefined) return;
+    limited.delete(event.toolCallId);
+    const text = event.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
+    if (!looksTimedOut(text)) return;
+    return { content: [...event.content, { type: "text" as const, text: shellLimitNote(seconds) }] };
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     const config = cfg(ctx);

@@ -295,6 +295,22 @@ export async function pickRelayModel(ctx: ExtensionContext, configuredSpec: stri
 }
 
 /** Pull Pi `input` event images into the shape the relay already captions. */
+/**
+ * A tool's result with its images replaced by the relay's description (the built-in read tool
+ * opening a .jpg, for one), or undefined when there is nothing to replace. Pi drops the images
+ * for a text-only model otherwise, and the model guesses.
+ */
+export async function relayToolImages(
+  ctx: ExtensionContext,
+  content: readonly { type: string; text?: string }[],
+  path?: string,
+): Promise<SessionVisionPart[] | undefined> {
+  const images = inputImagesToRelay(content);
+  if (images.length === 0 || !relayWanted(ctx, loadVisionRelayConfig(ctx.cwd))) return undefined;
+  const intro = content.filter((p) => p.type === "text" && p.text).map((p) => p.text).join("\n\n") || "The tool returned image(s).";
+  return presentVisionToSession(ctx, intro, images, path ? [path] : [], { checklist: false });
+}
+
 export function inputImagesToRelay(images: unknown): VisionImageContent[] {
   if (!Array.isArray(images)) return [];
   const out: VisionImageContent[] = [];

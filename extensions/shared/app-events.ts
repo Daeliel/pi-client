@@ -3,6 +3,7 @@ import { loadConfig as loadPlanConfig } from "../plan/config";
 import { autopilotRunning } from "../plan/marks";
 import { strictOn } from "./guard-strict";
 import { playtestOn } from "./playtest";
+import { simpleOn } from "./simple";
 
 /**
  * The app channel: structured events for a graphical app that runs Pi in RPC mode.
@@ -17,7 +18,7 @@ import { playtestOn } from "./playtest";
  * Sentences in `say` are in the agent's first person ("I'd like to…") or neutral, never with a
  * name: the app decides what the agent is called.
  *
- * The schema is documented in docs/app-events.md. Bump APP_SCHEMA on any breaking change.
+ * The types below are the schema. Bump APP_SCHEMA on any breaking change.
  */
 
 export const APP_ENTRY = "pi-client.app";
@@ -51,6 +52,8 @@ export interface ModeEvent {
   strictPaused: boolean;
   /** Autopilot is building the plan on its own. */
   autopilot: boolean;
+  /** Short, plain replies that show pictures and recordings instead of code. */
+  simple: boolean;
   say: string;
 }
 
@@ -76,7 +79,8 @@ export interface Handover {
 export interface AskEvent {
   kind: "ask";
   askId: string;
-  type: "permission" | "handover" | "tell";
+  /** question = a plain choice (select) or yes/no (confirm: the option with id "yes" confirms). */
+  type: "permission" | "handover" | "tell" | "question";
   say: string;
   /** Why it is asked, in plain words. */
   why?: string;
@@ -90,6 +94,11 @@ export interface AskEvent {
   /** The dialog's title exactly as Pi sends it. */
   dialogTitle: string;
   detail?: string;
+  /**
+   * "owner": a question for whoever gave Pi the task (an orchestrating agent, which may pass it
+   * on to a person). Absent: for the person. Permission questions never carry it.
+   */
+  for?: "owner";
 }
 
 /** The project's edge: something the agent wanted to do was asked about, allowed or stopped. */
@@ -104,7 +113,15 @@ export interface EdgeEvent {
   detail?: string;
 }
 
-export type AppEvent = ActivityEvent | ModeEvent | AskEvent | EdgeEvent;
+/** Pictures or recordings put in front of the person (also drawn in the terminal). */
+export interface ShowEvent {
+  kind: "show";
+  /** What they are looking at, in the agent's words. */
+  say: string;
+  files: { path: string; kind: "image" | "video"; poster?: string }[];
+}
+
+export type AppEvent = ActivityEvent | ModeEvent | AskEvent | EdgeEvent | ShowEvent;
 
 /** Kinds that only matter while someone watches live: sent to an attached app only. */
 const LIVE_ONLY = new Set<AppEvent["kind"]>(["activity"]);
@@ -158,13 +175,15 @@ export function currentMode(cwd: string): ModeEvent {
     /* no plan */
   }
   const strictPaused = strict && autopilot;
+  const simple = simpleOn();
   const parts: string[] = [];
   if (autopilot) parts.push("Building the plan on my own");
   if (playtest) parts.push("you try each change and tell me if it's right");
   if (strict && !strictPaused) parts.push("I check with you before I run anything that changes things");
   if (strictPaused) parts.push("checking with you first is paused while I build on my own");
+  if (simple) parts.push("I keep it short and show you instead of explaining code");
   const say = parts.length ? `${parts[0].charAt(0).toUpperCase()}${parts[0].slice(1)}${parts.length > 1 ? `; ${parts.slice(1).join("; ")}` : ""}.` : "Normal mode.";
-  return { kind: "mode", playtest, strict, strictPaused, autopilot, say };
+  return { kind: "mode", playtest, strict, strictPaused, autopilot, simple, say };
 }
 
 /** Send the modes if they changed. */

@@ -12,7 +12,10 @@ export type Outcome =
   | "allowed-once"
   | "allowed-session"
   | "allowed-earlier"
+  | "allowed-always"
+  | "allowed-yolo"
   | "blocked-by-user"
+  | "blocked-for-workers"
   | "blocked-unattended"
   | "ran-unattended"
   | "web-labelled"
@@ -97,7 +100,10 @@ const OUTCOME_TEXT: Record<Outcome, string> = {
   "allowed-once": "allowed once (you)",
   "allowed-session": "allowed for the session (you)",
   "allowed-earlier": "allowed (earlier this session)",
+  "allowed-always": "allowed (you said always, for this worker)",
+  "allowed-yolo": "allowed (worker in yolo mode, inside its task copy)",
   "blocked-by-user": "blocked (you)",
+  "blocked-for-workers": "blocked (never allowed for workers)",
   "blocked-unattended": "blocked (nobody to ask)",
   "ran-unattended": "ran (strict paused: nobody to ask)",
   "web-labelled": "web text labelled untrusted",

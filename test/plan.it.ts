@@ -117,7 +117,7 @@ describe("plan in normal development", () => {
         call("moment_check", { moment: "M-01", narration: "both files open; a.app says fixed", differences: ["b.app shows nothing yet"], screenshot: "shot.png" }),
         (context, _opts, _state, model) => {
           eyesSaw = `${model.id}:${JSON.stringify(context.messages.at(-1)?.content)}`;
-          return reply("1. cannot tell\n2. cannot tell\n3. opening a file");
+          return reply("1. Two file panes side by side, one says \"fixed\"\n2. not shown\n3. not shown\n4. opening a file");
         },
         reply("added items for the gaps"),
         reply("unused"),
@@ -128,9 +128,10 @@ describe("plan in normal development", () => {
       assert.equal(h.userMessages().filter((m) => m.startsWith("MOMENT CHECK M-01 Check the files")).length, 1);
       assert.match(eyesSaw, /^eyes:/, "the screen look went to a model that sees images");
       assert.match(eyesSaw, /"type":"image"/);
-      assert.match(eyesSaw, /Can you see both files\?/);
+      assert.match(eyesSaw, /1\. Describe the screen/);
+      assert.match(eyesSaw, /Look for: both files\. Is it on screen\?/);
       assert.doesNotMatch(eyesSaw, /a\.app says fixed|narration|Situation/, "it sees the screen and the questions — nothing else");
-      assert.match(JSON.stringify(h.session.messages), /Answers \(seeing only the screen\)/);
+      assert.match(JSON.stringify(h.session.messages), /Answers \(seeing only the screenshot/);
       const checks = JSON.parse(fs.readFileSync(path.join(h.cwd, ".pi/blueprint/checks.json"), "utf8"));
       assert.equal(checks["M-01"].state, "done");
       assert.equal(checks["M-01"].screen, "answered");
